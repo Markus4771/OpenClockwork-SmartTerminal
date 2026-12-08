@@ -16,6 +16,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+StateDirectory=smartterminal-admin
+StateDirectoryMode=0700
 UMask=0077
 
 [Install]
