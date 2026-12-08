@@ -2,6 +2,11 @@
 import os
 import secrets
 import html
+import sqlite3
+import hmac
+import hashlib
+from urllib.parse import urlsplit, parse_qs
+from fastapi.responses import RedirectResponse
 from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -22,11 +27,13 @@ if os.getenv("SMARTTERMINAL_LAN_HTTP") == "1":
 async def protect(request: Request, call_next):
     if request.headers.get("host") not in allowed_hosts:
         return JSONResponse({"detail": "Invalid host"}, status_code=403)
+    if request.method == "POST" and request.headers.get("origin") != "http://" + request.headers.get("host", ""):
+        return JSONResponse({"detail": "Invalid origin"}, status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
     return response
 
 def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
@@ -35,26 +42,81 @@ def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
     if not (user_ok and pass_ok):
         raise HTTPException(401, "Anmeldung erforderlich", headers={"WWW-Authenticate": "Basic"})
 
-@app.get("/", response_class=HTMLResponse)
-def dashboard(_=Depends(authenticate)):
-    url = os.environ.get("OPENCLOCKWORK_URL", "")
-    mode = os.environ.get("SMARTTERMINAL_MODE", "demo")
-    status = "Nicht verbunden"
-    name = "-"
-    pin = "-"
+
+DB = Path(os.getenv("SMARTTERMINAL_ADMIN_DB", "/var/lib/smartterminal-admin/settings.sqlite3"))
+CSRF = hmac.new(password.encode(), b"smartterminal-admin-form-v1", hashlib.sha256).hexdigest()
+MENU = {"": "Übersicht", "server": "Server", "terminal": "Terminal", "rfid": "RFID / NFC", "network": "Netzwerk", "system": "System", "services": "Dienste", "updates": "Updates", "security": "Sicherheit", "logs": "Protokolle"}
+
+def draft():
+    with sqlite3.connect(DB) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = db.execute("SELECT value FROM settings WHERE key='server_draft'").fetchone()
+        return row[0] if row else os.getenv("OPENCLOCKWORK_URL", "")
+
+def page(section, body):
+    nav = "".join(f'<a href="/{key}">{html.escape(label)}</a>' for key,label in MENU.items())
+    return '<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartTerminal Administration</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172033;margin:0}header{background:#172033;color:white;padding:22px}nav{display:flex;flex-wrap:wrap;gap:12px;padding:18px;background:white}nav a{color:#2457a7}main{max-width:900px;margin:24px auto;padding:24px;background:white;border-radius:12px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px;border-bottom:1px solid #ddd}input{width:95%;padding:10px}button{padding:10px;margin-top:12px}</style><header>OpenClockwork SmartTerminal | Administration</header><nav>'+nav+'</nav><main><h1>'+html.escape(MENU[section])+'</h1>'+body+'</main></html>'
+
+def table(fields):
+    return "<table>"+"".join("<tr><th>"+html.escape(k)+"</th><td>"+html.escape(str(v))+"</td></tr>" for k,v in fields.items())+"</table>"
+
+def status():
+    url = os.getenv("OPENCLOCKWORK_URL", "")
+    mode = os.getenv("SMARTTERMINAL_MODE", "demo")
+    fields = {"Server (aktiv)": url, "Betriebsmodus": mode, "Verbindung": "Nicht verbunden", "Terminal": "-", "PIN verfügbar": "-"}
     client = None
     try:
         if mode == "live":
             client = OpenClockwork(url, Path(os.environ["OPENCLOCKWORK_TOKEN_FILE"]).read_text().strip(), allow_http=os.getenv("SMARTTERMINAL_ALLOW_HTTP") == "1")
             data = client.kiosk()
-            status = "Verbunden"
-            name = data["terminal"]["name"]
-            pin = "Ja" if data["pinAvailable"] else "Nein"
+            fields.update({"Verbindung":"Verbunden", "Terminal":data["terminal"]["name"], "PIN verfügbar":"Ja" if data["pinAvailable"] else "Nein"})
     except Exception:
-        status = "Verbindungsfehler"
+        fields["Verbindung"] = "Verbindungsfehler"
     finally:
         if client:
             client.close()
-    fields = {"Server": url, "Verbindung": status, "Terminal": name, "PIN verfügbar": pin, "Betriebsmodus": mode, "RFID / NFC": "Noch nicht implementiert"}
-    rows = "".join("<tr><th>"+html.escape(k)+"</th><td>"+html.escape(str(v))+"</td></tr>" for k,v in fields.items())
-    return '<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartTerminal Administration</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172033;margin:0}header{background:#172033;color:white;padding:24px}main{max-width:900px;margin:32px auto;padding:24px;background:white;border-radius:12px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:16px;border-bottom:1px solid #ddd}a{color:#2457a7}</style><header>OpenClockwork SmartTerminal | Administration</header><main><h1>Systemübersicht</h1><table>'+rows+'</table><p><a href="/">Status aktualisieren</a></p><p>Nur lesender Zugriff – Konfigurationsänderungen noch nicht verfügbar.</p></main></html>'
+    return fields
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard(_=Depends(authenticate)):
+    return page("", table(status())+'<p><a href="/">Status aktualisieren</a></p>')
+
+@app.get("/{section}", response_class=HTMLResponse)
+def section_page(section: str, _=Depends(authenticate)):
+    if section not in MENU:
+        raise HTTPException(404)
+    if section == "server":
+        body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>'
+    elif section == "terminal":
+        body = table(status())+"<p>Web-Kopplung noch nicht verfügbar.</p>"
+    elif section == "system":
+        import platform, shutil
+        disk = shutil.disk_usage("/")
+        body = table({"Hostname":platform.node(),"Betriebssystem":platform.system(),"Architektur":platform.machine(),"Freier Speicher":f"{disk.free/1024**3:.1f} GiB"})
+    else:
+        body = "<p>Dieses Modul ist noch nicht implementiert.</p>"
+    return page(section, body)
+
+@app.post("/server")
+async def save_server(request: Request, _=Depends(authenticate)):
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=4)
+        if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+            raise HTTPException(403)
+        url = form.get("url",[""])[0].strip()
+        parsed = urlsplit(url)
+        if len(url)>250 or any(ord(x)<33 for x in url) or parsed.scheme not in ("http","https") or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ("","/") or parsed.query or parsed.fragment or parsed.port == 0:
+            raise ValueError()
+    except (ValueError, UnicodeError):
+        raise HTTPException(400,"Ungültige Serveradresse")
+    draft()
+    with sqlite3.connect(DB) as db:
+        db.execute("INSERT INTO settings(key,value) VALUES('server_draft',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(url.rstrip("/"),))
+    return RedirectResponse("/server", status_code=303)
