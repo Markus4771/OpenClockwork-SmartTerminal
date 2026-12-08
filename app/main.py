@@ -1,4 +1,4 @@
-"""Local-only kiosk web application. Run with uvicorn on loopback."""
+"""Web application with explicit host allowlist; loopback by default."""
 import os
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
@@ -13,11 +13,15 @@ backend = Simulator() if demo else OpenClockwork(
     os.environ["OPENCLOCKWORK_URL"], Path(os.environ["OPENCLOCKWORK_TOKEN_FILE"]).read_text().strip(),
     allow_http=os.getenv("SMARTTERMINAL_ALLOW_HTTP")=="1")
 
+allowed_hosts = {"127.0.0.1:8765", "localhost:8765"}
+if os.getenv("SMARTTERMINAL_LAN_HTTP") == "1":
+    allowed_hosts.add(os.environ["SMARTTERMINAL_LAN_HOST"] + ":8765")
+
 @app.middleware("http")
 async def local_only(request: Request, call_next):
-    if request.headers.get("host") not in {"127.0.0.1:8765","localhost:8765"}:
+    if request.headers.get("host") not in allowed_hosts:
         return JSONResponse({"detail":"Invalid host"},status_code=403)
-    if request.method=="POST" and request.headers.get("origin") not in {"http://127.0.0.1:8765","http://localhost:8765"}:
+    if request.method=="POST" and request.headers.get("origin") not in {"http://" + request.headers.get("host", "")}:
         return JSONResponse({"detail":"Invalid origin"},status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"]="no-store"
