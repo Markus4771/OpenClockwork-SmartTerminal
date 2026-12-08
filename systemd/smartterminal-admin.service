@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenClockwork SmartTerminal Administration
+After=network.target
+
+[Service]
+Type=simple
+User=smartterminal
+Group=smartterminal
+WorkingDirectory=/opt/OpenClockwork-SmartTerminal
+EnvironmentFile=/etc/smartterminal/admin.env
+Environment=SMARTTERMINAL_ADMIN_PASSWORD_FILE=/etc/smartterminal/admin.password
+ExecStart=/opt/OpenClockwork-SmartTerminal/.venv/bin/uvicorn app.admin:app --host 127.0.0.1 --port 8766 --no-access-log
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
