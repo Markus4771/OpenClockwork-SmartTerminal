@@ -1,4 +1,4 @@
-"""Read-only administration dashboard; bind to loopback only."""
+"""Web application with explicit host allowlist; loopback by default."""
 import os
 import secrets
 import html
@@ -14,9 +14,13 @@ password = Path(os.environ["SMARTTERMINAL_ADMIN_PASSWORD_FILE"]).read_text().str
 if len(password) < 20:
     raise RuntimeError("Administrator password must contain at least 20 characters")
 
+allowed_hosts = {"127.0.0.1:8766", "localhost:8766"}
+if os.getenv("SMARTTERMINAL_LAN_HTTP") == "1":
+    allowed_hosts.add(os.environ["SMARTTERMINAL_LAN_HOST"] + ":8766")
+
 @app.middleware("http")
 async def protect(request: Request, call_next):
-    if request.headers.get("host") not in {"127.0.0.1:8766", "localhost:8766"}:
+    if request.headers.get("host") not in allowed_hosts:
         return JSONResponse({"detail": "Invalid host"}, status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
