@@ -92,7 +92,7 @@ def section_page(section: str, _=Depends(authenticate)):
     if section == "server":
         body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>' + '<form method="post" action="/server/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Gespeicherten Entwurf testen</button></form>'
     elif section == "terminal":
-        body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + "<p>Web-Kopplung noch nicht verfügbar.</p>"
+        body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + '<h2>Gerätekopplung vorbereiten</h2><form method="post" action="/terminal/prepare"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Gerätename<input name="name" maxlength="120" required value="'+html.escape(device_name(), quote=True)+'"></label><button>Gerätenamen speichern</button></form><p>Die bestehende Kopplung bleibt aktiv. Kopplungscode und Tokenwechsel werden in einer späteren Erweiterung freigeschaltet.</p>'
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
@@ -166,3 +166,32 @@ async def test_server(request: Request, _=Depends(authenticate)):
         except Exception:
             fields["Ergebnis"] = "Verbindungstest fehlgeschlagen"
     return page("server", table(fields)+'<p>Keine Konfiguration geändert und kein Gerätetoken übertragen.</p><p><a href="/server">Zurück</a></p>')
+
+def device_name():
+    draft()
+    with sqlite3.connect(DB) as db:
+        row = db.execute("SELECT value FROM settings WHERE key='device_name'").fetchone()
+        return row[0] if row else "SmartTerminal-01"
+
+@app.post("/terminal/prepare")
+async def prepare_terminal(request: Request, _=Depends(authenticate)):
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=4)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    name = form.get("name",[""])[0].strip()
+    if not 1 <= len(name) <= 120 or not name.isprintable():
+        raise HTTPException(400,"Ungültiger Gerätename")
+    draft()
+    with sqlite3.connect(DB) as db:
+        db.execute("INSERT INTO settings(key,value) VALUES('device_name',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(name,))
+    return RedirectResponse("/terminal",status_code=303)
