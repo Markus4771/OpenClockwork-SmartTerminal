@@ -7,7 +7,7 @@ class OpenClockwork:
             raise ValueError("HTTPS required outside explicit test mode")
         self.client = httpx.Client(base_url=base_url.rstrip("/") + "/api/",
             headers={"Authorization": "Bearer " + device_token}, timeout=10,
-            follow_redirects=False)
+            follow_redirects=False, trust_env=False)
 
     def request(self, method, path, **kwargs):
         response = self.client.request(method, path, **kwargs)
