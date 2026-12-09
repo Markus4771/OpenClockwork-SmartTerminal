@@ -5,6 +5,7 @@ import html
 import sqlite3
 import hmac
 import hashlib
+import httpx
 from urllib.parse import urlsplit, parse_qs
 from fastapi.responses import RedirectResponse
 from pathlib import Path
@@ -54,8 +55,8 @@ def draft():
         return row[0] if row else os.getenv("OPENCLOCKWORK_URL", "")
 
 def page(section, body):
-    nav = "".join(f'<a href="/{key}">{html.escape(label)}</a>' for key,label in MENU.items())
-    return '<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartTerminal Administration</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172033;margin:0}header{background:#172033;color:white;padding:22px}nav{display:flex;flex-wrap:wrap;gap:12px;padding:18px;background:white}nav a{color:#2457a7}main{max-width:900px;margin:24px auto;padding:24px;background:white;border-radius:12px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px;border-bottom:1px solid #ddd}input{width:95%;padding:10px}button{padding:10px;margin-top:12px}</style><header>OpenClockwork SmartTerminal | Administration</header><nav>'+nav+'</nav><main><h1>'+html.escape(MENU[section])+'</h1>'+body+'</main></html>'
+    nav = "".join(f'<a class="{"active" if key == section else ""}" href="/{key}">{html.escape(label)}</a>' for key,label in MENU.items())
+    return '<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartTerminal Administration</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172033;margin:0}header{background:#172033;color:white;padding:22px}nav{display:flex;flex-direction:column;gap:5px;padding:18px;background:#172033;position:fixed;top:66px;bottom:0;width:190px;overflow:auto}nav a{color:#e2e8f0;text-decoration:none;padding:10px;border-radius:6px}nav a.active{background:#34578a;color:white}main{max-width:1000px;margin:24px 24px 24px 250px;padding:24px;background:white;border-radius:12px}@media(max-width:700px){nav{position:static;width:auto;flex-direction:row;flex-wrap:wrap}main{margin:12px;padding:16px}}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px;border-bottom:1px solid #ddd}input{width:95%;padding:10px}button{padding:10px 16px;margin-top:12px;background:#2457a7;color:white;border:0;border-radius:6px;cursor:pointer}</style><header>OpenClockwork SmartTerminal | Administration</header><nav>'+nav+'</nav><main><h1>'+html.escape(MENU[section])+'</h1>'+body+'</main></html>'
 
 def table(fields):
     return "<table>"+"".join("<tr><th>"+html.escape(k)+"</th><td>"+html.escape(str(v))+"</td></tr>" for k,v in fields.items())+"</table>"
@@ -86,7 +87,7 @@ def section_page(section: str, _=Depends(authenticate)):
     if section not in MENU:
         raise HTTPException(404)
     if section == "server":
-        body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>'
+        body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>' + '<form method="post" action="/server/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Gespeicherten Entwurf testen</button></form>'
     elif section == "terminal":
         body = table(status())+"<p>Web-Kopplung noch nicht verfügbar.</p>"
     elif section == "system":
@@ -120,3 +121,45 @@ async def save_server(request: Request, _=Depends(authenticate)):
     with sqlite3.connect(DB) as db:
         db.execute("INSERT INTO settings(key,value) VALUES('server_draft',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(url.rstrip("/"),))
     return RedirectResponse("/server", status_code=303)
+
+@app.post("/server/test", response_class=HTMLResponse)
+async def test_server(request: Request, _=Depends(authenticate)):
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=4)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    url = draft()
+    fields = {"Serverentwurf": url, "Ergebnis": "Nicht getestet"}
+    # Only the configured server may be contacted in this prototype.
+    # Never send the device token or follow redirects during a health probe.
+    if url.rstrip("/") != os.getenv("OPENCLOCKWORK_URL","").rstrip("/"):
+        fields["Ergebnis"] = "Andere Server sind erst nach ausdrücklicher Freigabe testbar."
+    else:
+        try:
+            async with httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False) as client:
+                async with client.stream("GET", url.rstrip("/")+"/api/health") as response:
+                    response.raise_for_status()
+                    payload = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=4096):
+                        payload.extend(chunk)
+                        if len(payload)>16384:
+                            raise ValueError("Response too large")
+                    import json
+                    data = json.loads(payload)
+                    if not isinstance(data, dict):
+                        raise ValueError("Invalid response")
+                    fields["HTTP-Status"] = response.status_code
+                    fields["API-Version"] = str(data.get("version","Nicht angegeben"))[:100]
+                    fields["Ergebnis"] = "Health-Endpunkt erreichbar"
+        except Exception:
+            fields["Ergebnis"] = "Verbindungstest fehlgeschlagen"
+    return page("server", table(fields)+'<p>Keine Konfiguration geändert und kein Gerätetoken übertragen.</p><p><a href="/server">Zurück</a></p>')
