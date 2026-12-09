@@ -13,6 +13,9 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import HTMLResponse, JSONResponse
 from app.openclockwork import OpenClockwork
+from app.config import load_config
+
+config = load_config()
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 security = HTTPBasic()
@@ -52,7 +55,7 @@ def draft():
     with sqlite3.connect(DB) as db:
         db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         row = db.execute("SELECT value FROM settings WHERE key='server_draft'").fetchone()
-        return row[0] if row else os.getenv("OPENCLOCKWORK_URL", "")
+        return row[0] if row else config.url
 
 def page(section, body):
     nav = "".join(f'<a class="{"active" if key == section else ""}" href="/{key}">{html.escape(label)}</a>' for key,label in MENU.items())
@@ -62,13 +65,13 @@ def table(fields):
     return "<table>"+"".join("<tr><th>"+html.escape(k)+"</th><td>"+html.escape(str(v))+"</td></tr>" for k,v in fields.items())+"</table>"
 
 def status():
-    url = os.getenv("OPENCLOCKWORK_URL", "")
-    mode = os.getenv("SMARTTERMINAL_MODE", "demo")
+    url = config.url
+    mode = config.mode
     fields = {"Server (aktiv)": url, "Betriebsmodus": mode, "Verbindung": "Nicht verbunden", "Terminal": "-", "PIN verfügbar": "-"}
     client = None
     try:
         if mode == "live":
-            client = OpenClockwork(url, Path(os.environ["OPENCLOCKWORK_TOKEN_FILE"]).read_text().strip(), allow_http=os.getenv("SMARTTERMINAL_ALLOW_HTTP") == "1")
+            client = OpenClockwork(url, Path(config.token_file).read_text().strip(), allow_http=config.allow_http)
             data = client.kiosk()
             fields.update({"Verbindung":"Verbunden", "Terminal":data["terminal"]["name"], "PIN verfügbar":"Ja" if data["pinAvailable"] else "Nein"})
     except Exception:
@@ -89,7 +92,7 @@ def section_page(section: str, _=Depends(authenticate)):
     if section == "server":
         body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>' + '<form method="post" action="/server/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Gespeicherten Entwurf testen</button></form>'
     elif section == "terminal":
-        body = table(status())+"<p>Web-Kopplung noch nicht verfügbar.</p>"
+        body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + "<p>Web-Kopplung noch nicht verfügbar.</p>"
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
@@ -141,7 +144,7 @@ async def test_server(request: Request, _=Depends(authenticate)):
     fields = {"Serverentwurf": url, "Ergebnis": "Nicht getestet"}
     # Only the configured server may be contacted in this prototype.
     # Never send the device token or follow redirects during a health probe.
-    if url.rstrip("/") != os.getenv("OPENCLOCKWORK_URL","").rstrip("/"):
+    if url.rstrip("/") != config.url.rstrip("/"):
         fields["Ergebnis"] = "Andere Server sind erst nach ausdrücklicher Freigabe testbar."
     else:
         try:
