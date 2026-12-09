@@ -6,6 +6,8 @@ import sqlite3
 import hmac
 import hashlib
 import httpx
+import tempfile
+import asyncio
 from urllib.parse import urlsplit, parse_qs
 from fastapi.responses import RedirectResponse
 from pathlib import Path
@@ -92,7 +94,7 @@ def section_page(section: str, _=Depends(authenticate)):
     if section == "server":
         body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>' + '<form method="post" action="/server/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Gespeicherten Entwurf testen</button></form>'
     elif section == "terminal":
-        body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + '<h2>Gerätekopplung vorbereiten</h2><form method="post" action="/terminal/prepare"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Gerätename<input name="name" maxlength="120" required value="'+html.escape(device_name(), quote=True)+'"></label><button>Gerätenamen speichern</button></form><p>Die bestehende Kopplung bleibt aktiv. Kopplungscode und Tokenwechsel werden in einer späteren Erweiterung freigeschaltet.</p>'
+        body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + '<h2>Gerätekopplung vorbereiten</h2><form method="post" action="/terminal/prepare"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Gerätename<input name="name" maxlength="120" required value="'+html.escape(device_name(), quote=True)+'"></label><button>Gerätenamen speichern</button></form><p>Die bestehende Kopplung bleibt bis zur bestätigten Neukopplung aktiv.</p>' + pairing_form()
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
@@ -195,3 +197,70 @@ async def prepare_terminal(request: Request, _=Depends(authenticate)):
     with sqlite3.connect(DB) as db:
         db.execute("INSERT INTO settings(key,value) VALUES('device_name',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(name,))
     return RedirectResponse("/terminal",status_code=303)
+
+pair_lock = asyncio.Lock()
+
+def pairing_form():
+    if config.mode != "live" or os.getenv("SMARTTERMINAL_WEB_PAIR") != "1":
+        return "<p>Web-Kopplung deaktiviert.</p>"
+    return '<h2>Terminal koppeln</h2><form method="post" action="/terminal/pair"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Kopplungscode<input type="password" name="code" minlength="8" maxlength="20" required autocomplete="off"></label><p>Gerätename: '+html.escape(device_name())+'</p><label><input style="width:auto" type="checkbox" name="confirm" value="yes" required> Aktive lokale Kopplung ersetzen. Der Server kann bisherige Geräte des Zielterminals widerrufen.</label><p><button>Terminal koppeln</button></p></form>'
+
+@app.post("/terminal/pair", response_class=HTMLResponse)
+async def web_pair(request: Request, _=Depends(authenticate)):
+    if config.mode != "live" or os.getenv("SMARTTERMINAL_WEB_PAIR") != "1":
+        raise HTTPException(403)
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=4)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()) or form.get("confirm") != ["yes"]:
+        raise HTTPException(403)
+    code = form.get("code",[""])[0].strip()
+    if not 8 <= len(code) <= 20:
+        raise HTTPException(400,"Ungültiger Kopplungscode")
+    if pair_lock.locked():
+        raise HTTPException(409,"Kopplung läuft bereits")
+    async with pair_lock:
+        target = Path(config.token_file)
+        temp = None
+        pending = target.with_name(target.name + ".pending")
+        result = "Kopplung fehlgeschlagen. Serverstatus prüfen; nicht blind erneut koppeln."
+        try:
+            if pending.exists():
+                raise ValueError("Pending pairing exists")
+            # Reserve writable storage before consuming a one-time pairing code.
+            fd, temp = tempfile.mkstemp(prefix=".pair-", dir=target.parent)
+            with os.fdopen(fd,"w") as out:
+                async with httpx.AsyncClient(base_url=config.url.rstrip("/")+"/api/", timeout=10, follow_redirects=False, trust_env=False) as client:
+                    response = await client.post("terminals/pair", json={"pairingCode":code,"deviceName":device_name()})
+                    response.raise_for_status()
+                    token = response.json()["deviceToken"]
+                    if not isinstance(token,str) or not token.startswith("octd_") or not 32 <= len(token) <= 256 or not token.isascii() or not all(ch.isalnum() or ch in "_-" for ch in token):
+                        raise ValueError("Invalid token")
+                    out.write(token+"\n")
+                    out.flush()
+                    os.fsync(out.fileno())
+                    os.replace(temp,pending)
+                    temp = None
+                    state = await client.get("terminals/kiosk",headers={"Authorization":"Bearer "+token})
+                    state.raise_for_status()
+                    data = state.json()
+                    if not data["pinAvailable"] or data["requiresLocation"]:
+                        raise ValueError("Incompatible terminal")
+                    name = data["terminal"]["name"]
+                    os.replace(pending,target)
+                    result = "Gekoppelt: "+str(name)
+        except Exception:
+            if pending.exists():
+                result = "Neues Token gesichert, aber nicht aktiviert. Administrator muss Kopplungsstatus prüfen. Keine erneute Kopplung durchführen."
+        finally:
+            if temp:
+                Path(temp).unlink(missing_ok=True)
+    return page("terminal",table({"Ergebnis":result})+'<p><a href="/terminal">Zurück</a></p>')
