@@ -1,6 +1,7 @@
 """Web application with explicit host allowlist; loopback by default."""
 import os
 from pathlib import Path
+from contextlib import contextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -12,9 +13,21 @@ from app.simulator import Simulator
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 demo = config.mode == "demo"
-backend = Simulator() if demo else OpenClockwork(
-    config.url, Path(config.token_file).read_text().strip(),
-    allow_http=config.allow_http)
+simulator = Simulator() if demo else None
+
+@contextmanager
+def current_backend():
+    if demo:
+        yield simulator
+        return
+    token = Path(config.token_file).read_text().strip()
+    if not token.startswith("octd_") or not 32 <= len(token) <= 256:
+        raise ValueError("Invalid device token")
+    client = OpenClockwork(config.url, token, allow_http=config.allow_http)
+    try:
+        yield client
+    finally:
+        client.close()
 
 allowed_hosts = {"127.0.0.1:8765", "localhost:8765"}
 if os.getenv("SMARTTERMINAL_LAN_HTTP") == "1":
@@ -47,7 +60,8 @@ def index():
 @app.post("/identify")
 def identify(data: Identify):
     try:
-        result = backend.identify(data.personal_no,data.pin)
+        with current_backend() as backend:
+            result = backend.identify(data.personal_no,data.pin)
         if result.get("requiresLocation"):
             raise HTTPException(409,"Geofence not supported by this prototype")
         return result
@@ -59,6 +73,7 @@ def identify(data: Identify):
 @app.post("/book")
 def book(data: Book):
     try:
-        return backend.book(data.grant,data.action)
+        with current_backend() as backend:
+            return backend.book(data.grant,data.action)
     except Exception:
         raise HTTPException(409,"Booking not confirmed; check server before retrying") from None
