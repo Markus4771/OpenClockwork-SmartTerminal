@@ -5,13 +5,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from app.openclockwork import OpenClockwork
+from app.config import load_config
+
+config = load_config()
 from app.simulator import Simulator
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-demo = os.getenv("SMARTTERMINAL_MODE","demo") == "demo"
+demo = config.mode == "demo"
 backend = Simulator() if demo else OpenClockwork(
-    os.environ["OPENCLOCKWORK_URL"], Path(os.environ["OPENCLOCKWORK_TOKEN_FILE"]).read_text().strip(),
-    allow_http=os.getenv("SMARTTERMINAL_ALLOW_HTTP")=="1")
+    config.url, Path(config.token_file).read_text().strip(),
+    allow_http=config.allow_http)
 
 allowed_hosts = {"127.0.0.1:8765", "localhost:8765"}
 if os.getenv("SMARTTERMINAL_LAN_HTTP") == "1":
