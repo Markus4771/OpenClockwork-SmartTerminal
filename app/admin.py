@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from app.openclockwork import OpenClockwork
 from app.config import load_config
 from app.plugin_manager import catalog, API_VERSION, PIN_VERSION, pin_self_test
-from app.plugins.readers import SimulatorReader, HIDReader, pcsc_devices, self_test as reader_self_test, VERSION as READER_VERSION
+from app.plugins.readers import SimulatorReader, HIDReader, pcsc_devices, pcsc_card_test, self_test as reader_self_test, VERSION as READER_VERSION
 
 config = load_config()
 
@@ -334,11 +334,18 @@ async def reader_test(request: Request, _=Depends(authenticate)):
         raise HTTPException(403)
     reader = form.get("reader",[""])[0]
     value = form.get("value",[""])[0]
+    extra = ""
     try:
-        if reader == "nfc_pcsc":
+        if reader == "nfc_card":
+            from starlette.concurrency import run_in_threadpool
+            fields = await run_in_threadpool(pcsc_card_test, value)
+        elif reader == "nfc_pcsc":
             from starlette.concurrency import run_in_threadpool
             status, devices = await run_in_threadpool(pcsc_devices)
             fields = {"Status":status,"Lesegeräte":", ".join(devices) or "Keine erkannt"}
+            if devices:
+                options = "".join("<option>"+html.escape(d)+"</option>" for d in devices)
+                extra = '<p>Nach dem Start Karte innerhalb von 15 Sekunden auflegen, dann wieder entfernen.</p><form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="nfc_card"><select name="value">'+options+'</select> <button>Kartentest starten</button></form>'
         elif reader in {"simulator","rfid_hid"}:
             event = (SimulatorReader() if reader == "simulator" else HIDReader()).read(value)
             fields = {"Quelle":event.source,"Typ":event.kind,"Testwert":event.value if event.simulated else "•••• ("+str(len(event.value))+" Zeichen)","Simulation":"Ja" if event.simulated else "Nein"}
@@ -346,4 +353,4 @@ async def reader_test(request: Request, _=Depends(authenticate)):
             raise ValueError("Unknown reader")
     except ValueError:
         fields = {"Status":"Ungültige Testeingabe"}
-    return page("plugins",table(fields)+'<p>Keine Authentifizierung, keine Buchung, keine Speicherung des Kartenwerts.</p><p><a href="/plugins">Zurück</a></p>')
+    return page("plugins",table(fields)+extra+'<p>Keine Authentifizierung, keine Buchung, keine Speicherung des Kartenwerts.</p><p><a href="/plugins">Zurück</a></p>')
