@@ -2,10 +2,11 @@
 import json
 import os
 import time
+import secrets
 from pathlib import Path
 from app.plugins.readers import pcsc_uid
 
-VERSION = "1.4.5"
+VERSION = "1.5.0-dev"
 CONFIG = Path("/var/lib/smartterminal-admin/nfc-reader.json")
 STATUS = Path("/run/smartterminal-nfc/status.json")
 
@@ -54,7 +55,9 @@ def monitor():
                         details = {"uid_available": bool(uid),
                                    "uid_length": info.get("UID-Länge"),
                                    "possibly_random": len(uid.split()) == 4 and uid.startswith("08 "),
-                                   "atr_available": bool(atr)}
+                                   "atr_available": bool(atr),
+                                   "event_id": secrets.token_hex(16),
+                                   "uid": uid}
                     present = True
                 elif state & scard.SCARD_STATE_EMPTY:
                     present = False
