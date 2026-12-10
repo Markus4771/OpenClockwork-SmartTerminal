@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Protocol
 import re
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 @dataclass(frozen=True)
 class ReadEvent:
@@ -43,6 +43,11 @@ def self_test():
             and HIDReader().read("001234").value == "001234")
 
 
+def reader_id(name: str):
+    from hashlib import sha256
+    return sha256(name.encode("utf-8")).hexdigest()
+
+
 def pcsc_card_test(reader_name: str):
     """Bounded presence/ATR diagnostic; no UID, writes or authentication."""
     import time
@@ -52,7 +57,7 @@ def pcsc_card_test(reader_name: str):
     try:
         from smartcard.System import readers
         from smartcard.Exceptions import NoCardException
-        selected = next((r for r in readers() if str(r) == reader_name), None)
+        selected = next((r for r in readers() if reader_id(str(r)) == reader_name or str(r) == reader_name), None)
         if selected is None:
             return {"Status": "Lesegerät nicht verfügbar"}
         deadline = time.monotonic() + 15
