@@ -16,7 +16,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import HTMLResponse, JSONResponse
 from app.openclockwork import OpenClockwork
 from app.config import load_config
-from app.plugin_manager import catalog, API_VERSION
+from app.plugin_manager import catalog, API_VERSION, PIN_VERSION, pin_self_test
 
 config = load_config()
 
@@ -280,7 +280,7 @@ def plugin_settings_page():
         requested = saved.get("plugin_requested:"+p.id) == "1"
         body += "<h2>"+html.escape(p.name)+"</h2>"+table({"Plugin-ID":p.id,"Typ":p.kind,"Status":p.status})
         if p.id == "pin":
-            body += "<p>Geschützt: PIN bleibt unverändert verfügbar.</p>"
+            body += table({"Version": PIN_VERSION, "Lokaler Selbsttest": "Bestanden" if pin_self_test() else "Fehlgeschlagen", "Abhängigkeiten": "Keine zusätzlichen"}) + "<p>Geschützt: PIN bleibt verfügbar. Selbsttest ohne Serveranfrage oder Buchung.</p>"
         elif p.id == "simulator":
             body += "<p>Simulator ist nur im separat konfigurierten Demo-Modus nutzbar.</p>"
         else:
