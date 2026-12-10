@@ -41,7 +41,7 @@ async def protect(request: Request, call_next):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
     return response
 
 def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
@@ -297,9 +297,51 @@ def nfc_status_fields():
         return {"Dienststatus": "Keine lesbare Statusdatei – Dienst prüfen"}
 
 
+@app.get("/plugins/nfc-status/data")
+def nfc_status_data(_=Depends(authenticate)):
+    return nfc_status_fields()
+
+
+@app.get("/plugins/nfc-status/live.js")
+def nfc_status_script(_=Depends(authenticate)):
+    from fastapi.responses import Response
+    return Response("""(() => {
+    const target = document.getElementById('nfc-live');
+    if (!target) return;
+    async function refresh() {
+        try {
+            const response = await fetch('/plugins/nfc-status/data', {
+                cache: 'no-store', credentials: 'same-origin',
+                signal: AbortSignal.timeout(5000)
+            });
+            if (!response.ok) throw new Error('HTTP');
+            const fields = await response.json();
+            const table = document.createElement('table');
+            for (const [key, value] of Object.entries(fields)) {
+                const row = table.insertRow();
+                const heading = document.createElement('th');
+                heading.textContent = key;
+                row.appendChild(heading);
+                row.insertCell().textContent = String(value);
+            }
+            target.replaceChildren(table);
+        } catch {
+            target.textContent = 'Live-Status nicht erreichbar – erneuter Versuch folgt.';
+        } finally {
+            setTimeout(refresh, 1000);
+        }
+    }
+    refresh();
+})();""", media_type="application/javascript")
+
+
+def nfc_live_panel():
+    return '<div id="nfc-live">' + table(nfc_status_fields()) + '</div><script src="/plugins/nfc-status/live.js" defer></script><p>Live-Status: automatische Aktualisierung jede Sekunde.</p>'
+
+
 @app.get("/plugins/nfc-status", response_class=HTMLResponse)
 def nfc_status_page(_=Depends(authenticate)):
-    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + table(nfc_status_fields()) +
+    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() +
                 '<p><a href="/plugins/nfc-status">Status aktualisieren</a> | <a href="/plugins">Zurück</a></p>')
 
 
@@ -320,7 +362,7 @@ def plugin_settings_page():
         if p.id == "rfid_hid":
             body += '<p>Diagnose für Tastatur-Lesegeräte. Eingabefeld fokussieren und Testkarte scannen.</p><form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="rfid_hid"><input name="value" maxlength="128" autocomplete="off" required><button>Lesetest</button></form>'
         if p.id == "nfc_pcsc":
-            body += "<h3>NFC-Hintergrunddienst</h3>" + table(nfc_status_fields()) + '<p><a href="/plugins/nfc-status">Status aktualisieren</a></p>'
+            body += "<h3>NFC-Hintergrunddienst</h3>" + nfc_live_panel() + '<p><a href="/plugins/nfc-status">Status aktualisieren</a></p>'
             body += '<form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="nfc_pcsc"><button>Lesegeräte suchen</button></form>'
     return body
 
