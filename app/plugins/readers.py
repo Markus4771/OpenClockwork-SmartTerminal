@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Protocol
 import re
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 @dataclass(frozen=True)
 class ReadEvent:
@@ -53,7 +53,7 @@ _card_test_lock = Lock()
 
 
 def pcsc_card_test(reader_name: str):
-    """Observe PC/SC presence and ATR without connecting to the card."""
+    """Observe PC/SC presence, ATR and optional reader-provided UID."""
     import time
     if not _card_test_lock.acquire(blocking=False):
         return {"Status": "Ein Kartentest läuft bereits"}
@@ -90,6 +90,9 @@ def pcsc_card_test(reader_name: str):
             return {"Status": "Keine Karte innerhalb von 15 Sekunden erkannt"}
         result = {"Status": "Karte erkannt", "ATR": atr or "Nicht verfügbar",
                   "Kartenentfernung": "Nicht innerhalb von 10 Sekunden erkannt"}
+        # Read-only PC/SC GET DATA pseudo-APDU; not supported by every reader/card.
+        # Never use the returned identifier as proof of authentication.
+        result.update(pcsc_uid(context, selected))
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             rc, events = scard.SCardGetStatusChange(context, 250, [(selected, state)])
@@ -116,3 +119,42 @@ def pcsc_card_test(reader_name: str):
                 scard.SCardReleaseContext(context)
         finally:
             _card_test_lock.release()
+
+
+def pcsc_uid(context, reader):
+    """Return transient diagnostic UID information; never persist it."""
+    from smartcard import scard
+    handle = None
+    try:
+        rc, handle, protocol = scard.SCardConnect(
+            context, reader, scard.SCARD_SHARE_SHARED,
+            scard.SCARD_PROTOCOL_T0 | scard.SCARD_PROTOCOL_T1)
+        if rc != scard.SCARD_S_SUCCESS:
+            handle = None
+            return {"UID-Status": "Kartenverbindung fehlgeschlagen",
+                    "UID-Fehlercode": hex(rc & 0xffffffff)}
+        rc, response = scard.SCardTransmit(
+            handle, protocol, [0xFF, 0xCA, 0x00, 0x00, 0x00])
+        if rc != scard.SCARD_S_SUCCESS:
+            return {"UID-Status": "UID-Abfrage nicht verfügbar",
+                    "UID-Fehlercode": hex(rc & 0xffffffff)}
+        if len(response) < 2:
+            return {"UID-Status": "Unvollständige Antwort"}
+        sw = bytes(response[-2:]).hex().upper()
+        uid = bytes(response[:-2])
+        if sw != "9000" or not 1 <= len(uid) <= 32:
+            return {"UID-Status": "Keine unterstützte UID geliefert",
+                    "APDU-Status": sw}
+        return {"UID-Status": "Lesegerät meldet Kartenkennung",
+                "UID": uid.hex(" ").upper(),
+                "UID-Länge": str(len(uid)) + " Byte",
+                "Hinweis": "Kennung kann zufällig oder veränderlich sein; keine Authentifizierung"}
+    except Exception as exc:
+        return {"UID-Status": "UID-Abfrage fehlgeschlagen",
+                "UID-Fehlertyp": type(exc).__name__}
+    finally:
+        if handle is not None:
+            try:
+                scard.SCardDisconnect(handle, scard.SCARD_LEAVE_CARD)
+            except Exception:
+                pass
