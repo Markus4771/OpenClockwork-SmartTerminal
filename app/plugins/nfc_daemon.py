@@ -5,7 +5,8 @@ import time
 from pathlib import Path
 from app.plugins.readers import pcsc_uid
 
-VERSION = "1.4.0"
+VERSION = "1.4.5"
+CONFIG = Path("/var/lib/smartterminal-admin/nfc-reader.json")
 STATUS = Path("/run/smartterminal-nfc/status.json")
 
 def publish(**fields):
@@ -26,6 +27,8 @@ def monitor():
             time.sleep(2)
             return
         selected = os.environ.get("SMARTTERMINAL_NFC_READER")
+        if CONFIG.exists():
+            selected = json.loads(CONFIG.read_text())["reader"] or None
         if selected:
             names = [n for n in names if n == selected]
         if len(names) != 1:
@@ -42,6 +45,7 @@ def monitor():
                 _, state, atr = events[0]
                 state &= ~scard.SCARD_STATE_CHANGED
                 if state & (scard.SCARD_STATE_UNKNOWN | scard.SCARD_STATE_UNAVAILABLE):
+                    publish(state="no_reader")
                     return
                 if state & scard.SCARD_STATE_PRESENT:
                     if not present:
@@ -56,6 +60,7 @@ def monitor():
                     present = False
                     details = {}
             elif rc != scard.SCARD_E_TIMEOUT:
+                publish(state="unavailable")
                 return
             publish(state="card_present" if present else "waiting", reader=reader, **details)
     finally:
