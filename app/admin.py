@@ -574,7 +574,7 @@ async def reader_test(request: Request, _=Depends(authenticate)):
 def cards_page(_=Depends(authenticate)):
     from app.plugins.cards import list_cards
     body = "<h2>NFC-Kartenverwaltung (1.5.0-dev)</h2><p>Lokale Kartenkennungen; keine Authentifizierung oder Buchung.</p>"
-    body += '<p>Karte zunächst entfernen. Registrierung starten, dann Karte zweimal auflegen und jeweils entfernen.</p><form id="card-enrollment" method="post" action="/plugins/cards/register"><input type="hidden" name="csrf" value="'+CSRF+'"><input name="name" maxlength="120" required placeholder="Kartenname"><button>Neue NFC-Karte registrieren</button></form><p id="enrollment-progress" role="status"></p><script src="/plugins/cards/live.js" defer></script>'
+    body += '<p>Karte zunächst entfernen. Registrierung starten, dann Karte zweimal auflegen und jeweils entfernen.</p><form id="card-enrollment" method="post" action="/plugins/cards/register"><input type="hidden" name="csrf" value="'+CSRF+'"><input name="name" maxlength="120" required placeholder="Kartenname"><button>Neue NFC-Karte registrieren</button></form><button id="enrollment-cancel" type="button" disabled>Registrierung abbrechen</button><p id="enrollment-progress" role="status"></p><script src="/plugins/cards/live.js" defer></script>'
     for card in list_cards():
         body += table({"ID":str(card["id"]), "Name":card["name"], "Kennung":"••••"+card["uid"][-4:], "Status":"Aktiv" if card["enabled"] else "Gesperrt", "Erstellt":card["created_at"]})
         body += '<form method="post" action="/plugins/cards/change"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="id" value="'+str(card["id"])+'"><button name="action" value="'+("disable" if card["enabled"] else "enable")+'">'+("Sperren" if card["enabled"] else "Aktivieren")+'</button> <button name="action" value="delete">Löschen</button></form>'
@@ -598,7 +598,15 @@ async def cards_change(request: Request, _=Depends(authenticate)):
         form = parse_qs(raw.decode("utf-8"), max_num_fields=3)
         if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
             raise HTTPException(403)
-        await run_in_threadpool(change_card, int(form.get("id",[""])[0]), form.get("action",[""])[0])
+        card_id = int(form.get("id",[""])[0])
+        action = form.get("action",[""])[0]
+        if action == "delete":
+            from app.plugins.cards import list_cards
+            card = next((c for c in await run_in_threadpool(list_cards) if c["id"] == card_id), None)
+            if card is None:
+                raise ValueError("Karte nicht gefunden")
+            return page("plugins", "<h2>Karte wirklich löschen?</h2><p>"+html.escape(card["name"])+"</p>"+'<form method="post" action="/plugins/cards/change"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="id" value="'+str(card_id)+'"><button name="action" value="confirm-delete">Endgültig löschen</button></form><p><a href="/plugins/cards">Abbrechen</a></p>')
+        await run_in_threadpool(change_card, card_id, "delete" if action == "confirm-delete" else action)
     except (ValueError, UnicodeError) as exc:
         raise HTTPException(400, "Ungültige Kartenaktion") from exc
     return RedirectResponse("/plugins/cards",status_code=303)
@@ -616,7 +624,9 @@ def enrollment_read():
         return {}
 
 
-from threading import Lock
+from threading import Lock, Event
+_enrollment_cancel = Event()
+_enrollment_commit_lock = Lock()
 _enrollment_lock = Lock()
 _enrollment_progress = "Bereit"
 
@@ -627,6 +637,7 @@ def enroll_card(name):
     if not _enrollment_lock.acquire(blocking=False):
         raise ValueError("Registrierung läuft bereits")
     try:
+        _enrollment_cancel.clear()
         if enrollment_read().get("state") != "waiting":
             raise ValueError("NFC-Dienst nicht bereit oder Karte noch aufgelegt")
         _enrollment_progress = "Karte zum ersten Mal auflegen"
@@ -635,6 +646,8 @@ def enroll_card(name):
         first_event = None
         removed = False
         while time.monotonic() < deadline:
+            if _enrollment_cancel.is_set():
+                raise ValueError("Registrierung abgebrochen")
             data = enrollment_read()
             state = data.get("state")
             if state not in ("waiting", "card_present"):
@@ -653,7 +666,10 @@ def enroll_card(name):
                     first, first_event = uid, event
                     _enrollment_progress = "Karte entfernen"
                 elif removed and event != first_event:
-                    return register(first, uid, name)
+                    with _enrollment_commit_lock:
+                        if _enrollment_cancel.is_set():
+                            raise ValueError("Registrierung abgebrochen")
+                        return register(first, uid, name)
             time.sleep(0.2)
         raise ValueError("Zeitlimit: Karte zweimal auflegen und dazwischen entfernen")
     finally:
@@ -696,6 +712,15 @@ def cards_live_script(_=Depends(authenticate)):
     return Response("""(() => {
 const form = document.getElementById('card-enrollment');
 const status = document.getElementById('enrollment-progress');
+const cancel = document.getElementById('enrollment-cancel');
+cancel.addEventListener("click", async () => {
+ cancel.disabled = true;
+ try {
+  const response = await fetch("/plugins/cards/cancel", {method:"POST", body:new URLSearchParams({csrf:form.elements.csrf.value})});
+  if (!response.ok) throw new Error();
+  status.textContent = "Abbruch angefordert";
+ } catch (_) { status.textContent = "Abbruch nicht bestätigt"; cancel.disabled = false; }
+});
 if (!form || !status) return;
 form.addEventListener('submit', async event => {
  event.preventDefault();
@@ -711,7 +736,7 @@ form.addEventListener('submit', async event => {
      const response = await fetch('/plugins/cards/progress', {cache:'no-store'});
      if (response.ok) {
        const data = await response.json();
-       if (running && data.message !== 'Bereit') status.textContent = data.message;
+       if (running && data.message !== 'Bereit') { status.textContent = data.message; cancel.disabled = false; }
      }
    } catch (_) {}
    if (running) setTimeout(poll, 350);
@@ -726,6 +751,30 @@ form.addEventListener('submit', async event => {
    status.textContent = paragraphs.join(' ') || 'Registrierung fehlgeschlagen';
  } catch (_) {
    status.textContent = 'Verbindung unterbrochen. Kartenübersicht prüfen.';
- } finally { running = false; button.disabled = false; }
+ } finally { running = false; button.disabled = false; cancel.disabled = true; }
 });
 })();""", media_type="application/javascript", headers={"Cache-Control":"no-store"})
+
+
+@app.post("/plugins/cards/cancel")
+async def cards_cancel(request: Request, _=Depends(authenticate)):
+    from starlette.concurrency import run_in_threadpool
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=1)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    def cancel():
+        with _enrollment_commit_lock:
+            if _enrollment_lock.locked():
+                _enrollment_cancel.set()
+    await run_in_threadpool(cancel)
+    return {"requested": True}
