@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from app.openclockwork import OpenClockwork
 from app.config import load_config
+from app.plugin_manager import identification_provider
 
 config = load_config()
 from app.simulator import Simulator
@@ -61,7 +62,7 @@ def index():
 def identify(data: Identify):
     try:
         with current_backend() as backend:
-            result = backend.identify(data.personal_no,data.pin)
+            result = identification_provider('pin', backend).identify(data.personal_no,data.pin)
         if result.get("requiresLocation"):
             raise HTTPException(409,"Geofence not supported by this prototype")
         return result
