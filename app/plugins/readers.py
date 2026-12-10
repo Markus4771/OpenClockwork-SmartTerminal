@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Protocol
 import re
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 @dataclass(frozen=True)
 class ReadEvent:
@@ -48,58 +48,71 @@ def reader_id(name: str):
     return sha256(name.encode("utf-8")).hexdigest()
 
 
-def pcsc_card_test(reader_name: str):
-    """Bounded presence/ATR diagnostic; no UID, writes or authentication."""
-    import time
-    from threading import Lock
-    if not _card_test_lock.acquire(blocking=False):
-        return {"Status": "Ein Kartentest läuft bereits"}
-    try:
-        from smartcard.System import readers
-        from smartcard.Exceptions import NoCardException
-        selected = next((r for r in readers() if reader_id(str(r)) == reader_name or str(r) == reader_name), None)
-        if selected is None:
-            return {"Status": "Lesegerät nicht verfügbar"}
-        deadline = time.monotonic() + 15
-        atr = None
-        while time.monotonic() < deadline:
-            connection = selected.createConnection()
-            try:
-                connection.connect()
-                atr = bytes(connection.getATR()).hex(" ").upper()
-            except NoCardException:
-                time.sleep(0.25)
-                continue
-            finally:
-                try:
-                    connection.disconnect()
-                except Exception:
-                    pass
-            break
-        if atr is None:
-            return {"Status": "Keine Karte innerhalb von 15 Sekunden erkannt"}
-        deadline = time.monotonic() + 10
-        removed = False
-        while time.monotonic() < deadline:
-            connection = selected.createConnection()
-            try:
-                connection.connect()
-            except NoCardException:
-                removed = True
-                break
-            finally:
-                try:
-                    connection.disconnect()
-                except Exception:
-                    pass
-            time.sleep(0.25)
-        return {"Status": "Karte erkannt", "ATR": atr,
-                "Kartenentfernung": "Erkannt" if removed else "Nicht innerhalb von 10 Sekunden erkannt"}
-    except Exception:
-        return {"Status": "PC/SC-Kartentest fehlgeschlagen"}
-    finally:
-        _card_test_lock.release()
-
-
 from threading import Lock
 _card_test_lock = Lock()
+
+
+def pcsc_card_test(reader_name: str):
+    """Observe PC/SC presence and ATR without connecting to the card."""
+    import time
+    if not _card_test_lock.acquire(blocking=False):
+        return {"Status": "Ein Kartentest läuft bereits"}
+    context = None
+    try:
+        from smartcard import scard
+        rc, context = scard.SCardEstablishContext(scard.SCARD_SCOPE_SYSTEM)
+        if rc != scard.SCARD_S_SUCCESS:
+            context = None
+            return {"Status": "PC/SC-Kontext fehlgeschlagen", "Fehlercode": hex(rc & 0xffffffff)}
+        rc, names = scard.SCardListReaders(context, [])
+        if rc != scard.SCARD_S_SUCCESS:
+            return {"Status": "Lesegeräteliste nicht verfügbar", "Fehlercode": hex(rc & 0xffffffff)}
+        selected = next((n for n in names if reader_id(n) == reader_name or n == reader_name), None)
+        if selected is None:
+            return {"Status": "Lesegerät nicht verfügbar", "Anzahl Leser": str(len(names))}
+        state = scard.SCARD_STATE_UNAWARE
+        atr = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            rc, events = scard.SCardGetStatusChange(context, 250, [(selected, state)])
+            if rc == scard.SCARD_E_TIMEOUT:
+                continue
+            if rc != scard.SCARD_S_SUCCESS:
+                return {"Status": "PC/SC-Statusabfrage fehlgeschlagen", "Fehlercode": hex(rc & 0xffffffff)}
+            _, state, data = events[0]
+            state &= ~scard.SCARD_STATE_CHANGED
+            if state & (scard.SCARD_STATE_UNKNOWN | scard.SCARD_STATE_UNAVAILABLE):
+                return {"Status": "Lesegerät getrennt oder nicht verfügbar"}
+            if state & scard.SCARD_STATE_PRESENT:
+                atr = bytes(data).hex(" ").upper()
+                break
+        if atr is None:
+            return {"Status": "Keine Karte innerhalb von 15 Sekunden erkannt"}
+        result = {"Status": "Karte erkannt", "ATR": atr or "Nicht verfügbar",
+                  "Kartenentfernung": "Nicht innerhalb von 10 Sekunden erkannt"}
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            rc, events = scard.SCardGetStatusChange(context, 250, [(selected, state)])
+            if rc == scard.SCARD_E_TIMEOUT:
+                continue
+            if rc != scard.SCARD_S_SUCCESS:
+                result["Kartenentfernung"] = "Statusabfrage fehlgeschlagen"
+                result["Fehlercode"] = hex(rc & 0xffffffff)
+                break
+            _, state, _ = events[0]
+            state &= ~scard.SCARD_STATE_CHANGED
+            if state & (scard.SCARD_STATE_UNKNOWN | scard.SCARD_STATE_UNAVAILABLE):
+                result["Kartenentfernung"] = "Lesegerät nicht verfügbar"
+                break
+            if state & scard.SCARD_STATE_EMPTY:
+                result["Kartenentfernung"] = "Erkannt"
+                break
+        return result
+    except Exception as exc:
+        return {"Status": "PC/SC-Kartentest fehlgeschlagen", "Fehlertyp": type(exc).__name__}
+    finally:
+        try:
+            if context is not None:
+                scard.SCardReleaseContext(context)
+        finally:
+            _card_test_lock.release()
