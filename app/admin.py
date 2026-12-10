@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from app.openclockwork import OpenClockwork
 from app.config import load_config
 from app.plugin_manager import catalog, API_VERSION, PIN_VERSION, pin_self_test
+from app.plugins.readers import SimulatorReader, HIDReader, pcsc_devices, self_test as reader_self_test, VERSION as READER_VERSION
 
 config = load_config()
 
@@ -282,9 +283,13 @@ def plugin_settings_page():
         if p.id == "pin":
             body += table({"Version": PIN_VERSION, "Lokaler Selbsttest": "Bestanden" if pin_self_test() else "Fehlgeschlagen", "Abhängigkeiten": "Keine zusätzlichen"}) + "<p>Geschützt: PIN bleibt verfügbar. Selbsttest ohne Serveranfrage oder Buchung.</p>"
         elif p.id == "simulator":
-            body += "<p>Simulator ist nur im separat konfigurierten Demo-Modus nutzbar.</p>"
+            body += table({"Version":READER_VERSION,"Selbsttest":"Bestanden" if reader_self_test() else "Fehlgeschlagen"}) + '<p>Isolierter Lesegerätetest, auch im Live-Modus. Keine Buchung.</p><form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="simulator"><select name="value"><option value="rfid">RFID</option><option value="nfc">NFC</option><option value="qr">QR-Code</option><option value="wifi">WLAN</option><option value="bluetooth">Bluetooth</option></select> <button>Simulieren</button></form>'
         else:
             body += '<form method="post" action="/plugins/settings"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="plugin" value="'+html.escape(p.id,quote=True)+'"><input type="hidden" name="requested" value="'+("0" if requested else "1")+'"><p>Vorgemerkt: '+("Ja" if requested else "Nein")+'</p><button>'+("Vormerkung entfernen" if requested else "Zur Aktivierung vormerken")+'</button></form>'
+        if p.id == "rfid_hid":
+            body += '<p>Diagnose für Tastatur-Lesegeräte. Eingabefeld fokussieren und Testkarte scannen.</p><form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="rfid_hid"><input name="value" maxlength="128" autocomplete="off" required><button>Lesetest</button></form>'
+        if p.id == "nfc_pcsc":
+            body += '<form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="nfc_pcsc"><button>Lesegeräte suchen</button></form>'
     return body
 
 @app.post("/plugins/settings")
@@ -310,3 +315,35 @@ async def save_plugin_settings(request: Request, _=Depends(authenticate)):
     with sqlite3.connect(DB) as db:
         db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("plugin_requested:"+plugin,requested))
     return RedirectResponse("/plugins",status_code=303)
+
+
+@app.post("/plugins/read-test", response_class=HTMLResponse)
+async def reader_test(request: Request, _=Depends(authenticate)):
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=4)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    reader = form.get("reader",[""])[0]
+    value = form.get("value",[""])[0]
+    try:
+        if reader == "nfc_pcsc":
+            from starlette.concurrency import run_in_threadpool
+            status, devices = await run_in_threadpool(pcsc_devices)
+            fields = {"Status":status,"Lesegeräte":", ".join(devices) or "Keine erkannt"}
+        elif reader in {"simulator","rfid_hid"}:
+            event = (SimulatorReader() if reader == "simulator" else HIDReader()).read(value)
+            fields = {"Quelle":event.source,"Typ":event.kind,"Testwert":event.value if event.simulated else "•••• ("+str(len(event.value))+" Zeichen)","Simulation":"Ja" if event.simulated else "Nein"}
+        else:
+            raise ValueError("Unknown reader")
+    except ValueError:
+        fields = {"Status":"Ungültige Testeingabe"}
+    return page("plugins",table(fields)+'<p>Keine Authentifizierung, keine Buchung, keine Speicherung des Kartenwerts.</p><p><a href="/plugins">Zurück</a></p>')
