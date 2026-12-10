@@ -344,7 +344,7 @@ async def reader_test(request: Request, _=Depends(authenticate)):
             status, devices = await run_in_threadpool(pcsc_devices)
             fields = {"Status":status,"Lesegeräte":", ".join(devices) or "Keine erkannt"}
             if devices:
-                options = "".join("<option>"+html.escape(d)+"</option>" for d in devices)
+                options = "".join('<option value="'+html.escape(d, quote=True)+'">'+html.escape(d)+'</option>' for d in devices)
                 extra = '<p>Nach dem Start Karte innerhalb von 15 Sekunden auflegen, dann wieder entfernen.</p><form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="nfc_card"><select name="value">'+options+'</select> <button>Kartentest starten</button></form>'
         elif reader in {"simulator","rfid_hid"}:
             event = (SimulatorReader() if reader == "simulator" else HIDReader()).read(value)
