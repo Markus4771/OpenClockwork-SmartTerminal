@@ -340,14 +340,21 @@ def nfc_live_panel():
 
 
 NFC_UNIT = "smartterminal-nfc.service"
-NFC_ACTIONS = {"start", "stop", "restart", "enable", "disable"}
+NFC_ACTIONS = {"start", "stop", "restart", "enable", "disable", "activate", "deactivate"}
 
 
 def nfc_systemctl(action):
     import subprocess
-    if action not in NFC_ACTIONS | {"is-active", "is-enabled"}:
+    if action not in NFC_ACTIONS | {"is-active", "is-enabled", "logs"}:
         raise ValueError("Invalid action")
-    if action in {"enable", "disable"}:
+    if action in {"activate", "deactivate"}:
+        sequence = ("enable", "start") if action == "activate" else ("disable", "stop")
+        for step in sequence:
+            result = nfc_systemctl(step)
+            if result.returncode:
+                return subprocess.CompletedProcess([], result.returncode, "", "Teilschritt "+step+" fehlgeschlagen; Dienstzustand prüfen: "+result.stderr)
+        return result
+    if action in {"enable", "disable", "logs"}:
         import socket
         import json
         try:
@@ -356,8 +363,8 @@ def nfc_systemctl(action):
                 conn.connect("/run/smartterminal-system.sock")
                 conn.sendall((action + "\n").encode())
                 with conn.makefile("rb") as stream:
-                    result = json.loads(stream.readline(8192))
-            return subprocess.CompletedProcess([], int(result["returncode"]), "", str(result["stderr"]))
+                    result = json.loads(stream.readline(100000))
+            return subprocess.CompletedProcess([], int(result["returncode"]), str(result.get("stdout", "")), str(result["stderr"]))
         except (OSError, ValueError, KeyError, TypeError):
             return subprocess.CompletedProcess([], 1, "", "System Helper nicht erreichbar oder ungültige Antwort")
     return subprocess.run(["/usr/bin/systemctl", "--no-ask-password", action, NFC_UNIT],
@@ -371,9 +378,9 @@ def nfc_controls():
     except (OSError, __import__("subprocess").TimeoutExpired):
         fields = {"systemd": "Nicht erreichbar"}
     buttons = "".join('<button name="action" value="'+a+'">'+label+'</button> ' for a,label in
-                      [("start","Starten"),("stop","Stoppen"),("restart","Neu starten"),
+                      [("activate","Plugin aktivieren"),("deactivate","Plugin deaktivieren"),("start","Starten"),("stop","Stoppen"),("restart","Neu starten"),
                        ("enable","Autostart aktivieren"),("disable","Autostart deaktivieren")])
-    return table(fields) + '<form method="post" action="/plugins/nfc-control"><input type="hidden" name="csrf" value="'+CSRF+'">'+buttons+'</form>'
+    return table(fields) + '<p><a href="/plugins/nfc-logs">NFC-Dienstprotokoll</a></p><form method="post" action="/plugins/nfc-control"><input type="hidden" name="csrf" value="'+CSRF+'">'+buttons+'</form>'
 
 
 @app.post("/plugins/nfc-control", response_class=HTMLResponse)
@@ -402,6 +409,22 @@ async def nfc_control(request: Request, _=Depends(authenticate)):
     except (OSError, subprocess.TimeoutExpired):
         message = "Dienststeuerung nicht erreichbar oder Zeitlimit überschritten"
     return page("plugins", "<p>"+html.escape(message)+'</p><p><a href="/plugins/nfc-status">Zurück zum NFC-Status</a></p>')
+
+
+@app.get("/plugins/nfc-logs", response_class=HTMLResponse)
+def nfc_logs(_=Depends(authenticate)):
+    result = nfc_systemctl("logs")
+    output = result.stdout if result.returncode == 0 else result.stderr
+    return page("plugins", "<h2>NFC-Dienstprotokoll</h2><pre style='white-space:pre-wrap;overflow-wrap:anywhere'>"+html.escape(output)+"</pre>"+'<p><a href="/plugins/nfc-logs">Aktualisieren</a> | <a href="/plugins/nfc-status">Zurück</a></p>')
+
+
+def nfc_dependencies():
+    from importlib.metadata import version, PackageNotFoundError
+    try:
+        pyscard = version("pyscard")
+    except PackageNotFoundError:
+        pyscard = "Nicht installiert"
+    return "<h2>Plugin-Installation</h2>"+table({"Verwaltungsstand":"1.4.7","pyscard":pyscard,"System Helper Socket":"Vorhanden" if Path("/run/smartterminal-system.sock").is_socket() else "Fehlt"})
 
 
 NFC_CONFIG = Path("/var/lib/smartterminal-admin/nfc-reader.json")
@@ -454,7 +477,7 @@ async def nfc_config_save(request: Request, _=Depends(authenticate)):
 
 @app.get("/plugins/nfc-status", response_class=HTMLResponse)
 def nfc_status_page(_=Depends(authenticate)):
-    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() + nfc_controls() + nfc_reader_config() +
+    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() + nfc_controls() + nfc_reader_config() + nfc_dependencies() +
                 '<p><a href="/plugins/nfc-status">Status aktualisieren</a> | <a href="/plugins">Zurück</a></p>')
 
 
