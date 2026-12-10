@@ -272,6 +272,37 @@ async def web_pair(request: Request, _=Depends(authenticate)):
     return page("terminal",table({"Ergebnis":result})+'<p><a href="/terminal">Zurück</a></p>')
 
 
+def nfc_status_fields():
+    import json
+    import time
+    try:
+        with Path("/run/smartterminal-nfc/status.json").open() as stream:
+            data = json.loads(stream.read(8192))
+        age = time.time() - float(data["updated"])
+        if not 0 <= age <= 10:
+            return {"Dienststatus": "Status veraltet – Dienst prüfen"}
+        states = {"waiting": "Wartet auf Karte", "card_present": "Karte erkannt",
+                  "no_reader": "Kein Leser", "select_reader": "Leserauswahl erforderlich",
+                  "unavailable": "PC/SC nicht verfügbar"}
+        fields = {"Dienststatus": "Status aktuell", "Version": str(data.get("version", "?")),
+                  "NFC-Status": states.get(data.get("state"), "Unbekannt"),
+                  "Lesegerät": str(data.get("reader", "Nicht verfügbar"))}
+        if data.get("state") == "card_present":
+            fields.update({"UID verfügbar": "Ja" if data.get("uid_available") else "Nein",
+                           "UID-Länge": str(data.get("uid_length") or "Unbekannt"),
+                           "Zufällige UID": "Vermutlich" if data.get("possibly_random") else "Nicht festgestellt",
+                           "ATR verfügbar": "Ja" if data.get("atr_available") else "Nein"})
+        return fields
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {"Dienststatus": "Keine lesbare Statusdatei – Dienst prüfen"}
+
+
+@app.get("/plugins/nfc-status", response_class=HTMLResponse)
+def nfc_status_page(_=Depends(authenticate)):
+    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + table(nfc_status_fields()) +
+                '<p><a href="/plugins/nfc-status">Status aktualisieren</a> | <a href="/plugins">Zurück</a></p>')
+
+
 def plugin_settings_page():
     draft()
     with sqlite3.connect(DB) as db:
@@ -289,6 +320,7 @@ def plugin_settings_page():
         if p.id == "rfid_hid":
             body += '<p>Diagnose für Tastatur-Lesegeräte. Eingabefeld fokussieren und Testkarte scannen.</p><form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="rfid_hid"><input name="value" maxlength="128" autocomplete="off" required><button>Lesetest</button></form>'
         if p.id == "nfc_pcsc":
+            body += "<h3>NFC-Hintergrunddienst</h3>" + table(nfc_status_fields()) + '<p><a href="/plugins/nfc-status">Status aktualisieren</a></p>'
             body += '<form method="post" action="/plugins/read-test"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="reader" value="nfc_pcsc"><button>Lesegeräte suchen</button></form>'
     return body
 
