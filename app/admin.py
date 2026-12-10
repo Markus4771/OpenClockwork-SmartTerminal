@@ -404,9 +404,57 @@ async def nfc_control(request: Request, _=Depends(authenticate)):
     return page("plugins", "<p>"+html.escape(message)+'</p><p><a href="/plugins/nfc-status">Zurück zum NFC-Status</a></p>')
 
 
+NFC_CONFIG = Path("/var/lib/smartterminal-admin/nfc-reader.json")
+
+
+def nfc_reader_config():
+    import json
+    try:
+        selected = json.loads(NFC_CONFIG.read_text())["reader"]
+    except (OSError, ValueError, KeyError, TypeError):
+        selected = ""
+    status, devices = pcsc_devices()
+    options = '<option value="">Automatisch (ein Leser)</option>'
+    for device in dict.fromkeys(devices):
+        options += '<option value="'+html.escape(reader_id(device), quote=True)+'"'+(" selected" if device == selected else "")+'>'+html.escape(device)+'</option>'
+    return "<h2>Lesegeräteauswahl</h2>"+table({"PC/SC":status,"Gespeicherter Leser":selected or "Automatisch"})+'<form method="post" action="/plugins/nfc-config"><input type="hidden" name="csrf" value="'+CSRF+'"><select name="reader">'+options+'</select><button>Speichern</button></form><p>Nach dem Speichern NFC-Dienst neu starten.</p>'
+
+
+@app.post("/plugins/nfc-config", response_class=HTMLResponse)
+async def nfc_config_save(request: Request, _=Depends(authenticate)):
+    import json
+    from starlette.concurrency import run_in_threadpool
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=2, keep_blank_values=True)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    choice = form.get("reader",[""])[0]
+    _, devices = await run_in_threadpool(pcsc_devices)
+    matches = [d for d in dict.fromkeys(devices) if reader_id(d) == choice]
+    if choice and len(matches) != 1:
+        raise HTTPException(400, "Leser nicht verfügbar")
+    with tempfile.NamedTemporaryFile(mode="w", dir=NFC_CONFIG.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        json.dump({"reader": matches[0] if choice else ""}, stream)
+    try:
+        tmp.replace(NFC_CONFIG)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return RedirectResponse("/plugins/nfc-status", status_code=303)
+
+
 @app.get("/plugins/nfc-status", response_class=HTMLResponse)
 def nfc_status_page(_=Depends(authenticate)):
-    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() + nfc_controls() +
+    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() + nfc_controls() + nfc_reader_config() +
                 '<p><a href="/plugins/nfc-status">Status aktualisieren</a> | <a href="/plugins">Zurück</a></p>')
 
 
