@@ -198,6 +198,72 @@ sudo reboot
 
 Nach Neustart Vollbild, Touch-Eingabe und dauerhafte Anzeige testen. Autologin und Kiosk sind keine vollständige Betriebssystem-Sperre; physische Anschlüsse und Desktop-Zugriff bei öffentlich zugänglichen Geräten absichern. Bei anderer Desktop-Sitzung den entsprechenden Autostart-Mechanismus verwenden.
 
+
+### Fehlerbehebung: weißer Bildschirm nach dem Neustart
+
+Wenn der Bildschirm nach dem automatischen Chromium-Start weiß bleibt, zunächst per SSH prüfen:
+
+```bash
+sudo systemctl status smartterminal --no-pager -l
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/
+ps -eo user,pid,args | grep -E 'chromium|labwc|smartterminal-kiosk' | grep -v grep
+loginctl list-sessions
+```
+
+Im beobachteten Fehlerfall liefen der SmartTerminal-Dienst, Labwc, das Kiosk-Skript und Chromium; der lokale Webserver antwortete mit HTTP 200. Chromium verwendete Wayland und GPU-Rasterisierung. Ein Grafikproblem ist daher eine mögliche, aber noch nicht bestätigte Ursache.
+
+Als Desktop-Benutzer (ohne sudo) das bisherige Skript sichern und testweise die GPU-Beschleunigung deaktivieren:
+
+```bash
+cp ~/.local/bin/smartterminal-kiosk.sh ~/.local/bin/smartterminal-kiosk.sh.bak
+cat > ~/.local/bin/smartterminal-kiosk.sh <<'EOF'
+#!/bin/bash
+
+until curl -fsS http://127.0.0.1:8765/ >/dev/null; do
+    sleep 2
+done
+
+sleep 5
+
+while true; do
+    chromium \
+        --kiosk \
+        --no-first-run \
+        --noerrdialogs \
+        --disable-gpu \
+        --disable-gpu-rasterization \
+        --disable-session-crashed-bubble \
+        --ozone-platform=wayland \
+        --user-data-dir="$HOME/.config/smartterminal-chromium" \
+        http://127.0.0.1:8765/ \
+        >> "$HOME/smartterminal-kiosk.log" 2>&1
+    sleep 3
+done
+EOF
+chmod +x ~/.local/bin/smartterminal-kiosk.sh
+sudo reboot
+```
+
+Nach dem Neustart die Anzeige prüfen. Falls sie weiterhin weiß bleibt:
+
+```bash
+tail -80 ~/smartterminal-kiosk.log
+sudo journalctl -u smartterminal -b --no-pager
+journalctl --user -b --no-pager | grep -Ei 'chromium|labwc|error|wayland' | tail -60
+```
+
+HTTP 200 allein bestätigt nicht, dass die Benutzeroberfläche vollständig gerendert wird. Gegebenenfalls müssen anschließend Browser- und JavaScript-Fehler untersucht werden. Die Serverkopplung, NFC-Konfiguration und Geräteschlüssel bleiben unverändert.
+
+Die Änderung ist reversibel:
+
+```bash
+cp ~/.local/bin/smartterminal-kiosk.sh.bak ~/.local/bin/smartterminal-kiosk.sh
+chmod +x ~/.local/bin/smartterminal-kiosk.sh
+sudo reboot
+```
+
+**Teststatus:** Der weiße Bildschirm wurde beobachtet; die Wirksamkeit der GPU-Deaktivierung wurde noch nicht bestätigt.
+
 ## 9. Wartung und Fehlerdiagnose
 
 ```bash
