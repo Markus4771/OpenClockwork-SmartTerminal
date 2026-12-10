@@ -16,6 +16,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import HTMLResponse, JSONResponse
 from app.openclockwork import OpenClockwork
 from app.config import load_config
+from app.plugin_manager import catalog, API_VERSION
 
 config = load_config()
 
@@ -51,7 +52,7 @@ def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
 
 DB = Path(os.getenv("SMARTTERMINAL_ADMIN_DB", "/var/lib/smartterminal-admin/settings.sqlite3"))
 CSRF = hmac.new(password.encode(), b"smartterminal-admin-form-v1", hashlib.sha256).hexdigest()
-MENU = {"": "Übersicht", "server": "Server", "terminal": "Terminal", "rfid": "RFID / NFC", "network": "Netzwerk", "system": "System", "services": "Dienste", "updates": "Updates", "security": "Sicherheit", "logs": "Protokolle"}
+MENU = {"": "Übersicht", "server": "Server", "terminal": "Terminal", "plugins": "Plugins", "network": "Netzwerk", "system": "System", "services": "Dienste", "updates": "Updates", "security": "Sicherheit", "logs": "Protokolle"}
 
 def draft():
     with sqlite3.connect(DB) as db:
@@ -89,12 +90,16 @@ def dashboard(_=Depends(authenticate)):
 
 @app.get("/{section}", response_class=HTMLResponse)
 def section_page(section: str, _=Depends(authenticate)):
+    if section == "rfid":
+        return RedirectResponse("/plugins", status_code=303)
     if section not in MENU:
         raise HTTPException(404)
     if section == "server":
         body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>' + '<form method="post" action="/server/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Gespeicherten Entwurf testen</button></form>'
     elif section == "terminal":
         body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + '<h2>Gerätekopplung vorbereiten</h2><form method="post" action="/terminal/prepare"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Gerätename<input name="name" maxlength="120" required value="'+html.escape(device_name(), quote=True)+'"></label><button>Gerätenamen speichern</button></form><p>Die bestehende Kopplung bleibt bis zur bestätigten Neukopplung aktiv.</p>' + pairing_form()
+    elif section == "plugins":
+        body = "<p>Plugin-Schnittstelle: "+str(API_VERSION)+"</p>" + "".join("<h2>"+html.escape(p.name)+"</h2>"+table({"Plugin-ID":p.id,"Typ":p.kind,"Status":p.status}) for p in catalog()) + "<p>Derzeit nur Übersicht. Keine Installation oder Aktivierung über die Oberfläche.</p>"
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
