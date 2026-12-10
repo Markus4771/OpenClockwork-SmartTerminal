@@ -347,6 +347,19 @@ def nfc_systemctl(action):
     import subprocess
     if action not in NFC_ACTIONS | {"is-active", "is-enabled"}:
         raise ValueError("Invalid action")
+    if action in {"enable", "disable"}:
+        import socket
+        import json
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(20)
+                conn.connect("/run/smartterminal-system.sock")
+                conn.sendall((action + "\n").encode())
+                with conn.makefile("rb") as stream:
+                    result = json.loads(stream.readline(8192))
+            return subprocess.CompletedProcess([], int(result["returncode"]), "", str(result["stderr"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return subprocess.CompletedProcess([], 1, "", "System Helper nicht erreichbar oder ungültige Antwort")
     return subprocess.run(["/usr/bin/systemctl", "--no-ask-password", action, NFC_UNIT],
                           capture_output=True, text=True, timeout=15, check=False)
 
