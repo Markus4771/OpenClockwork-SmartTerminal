@@ -574,7 +574,7 @@ async def reader_test(request: Request, _=Depends(authenticate)):
 def cards_page(_=Depends(authenticate)):
     from app.plugins.cards import list_cards
     body = "<h2>NFC-Kartenverwaltung (1.5.0-dev)</h2><p>Lokale Kartenkennungen; keine Authentifizierung oder Buchung.</p>"
-    body += '<p>Registrierung über das Lesegerät folgt. Bestehende Karten können hier verwaltet werden.</p>'
+    body += '<p>Karte zunächst entfernen. Registrierung starten, dann Karte zweimal auflegen und jeweils entfernen.</p><form method="post" action="/plugins/cards/register"><input type="hidden" name="csrf" value="'+CSRF+'"><input name="name" maxlength="120" required placeholder="Kartenname"><button>Neue NFC-Karte registrieren</button></form>'
     for card in list_cards():
         body += table({"ID":str(card["id"]), "Name":card["name"], "Kennung":"••••"+card["uid"][-4:], "Status":"Aktiv" if card["enabled"] else "Gesperrt", "Erstellt":card["created_at"]})
         body += '<form method="post" action="/plugins/cards/change"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="id" value="'+str(card["id"])+'"><button name="action" value="'+("disable" if card["enabled"] else "enable")+'">'+("Sperren" if card["enabled"] else "Aktivieren")+'</button> <button name="action" value="delete">Löschen</button></form>'
@@ -601,4 +601,78 @@ async def cards_change(request: Request, _=Depends(authenticate)):
         await run_in_threadpool(change_card, int(form.get("id",[""])[0]), form.get("action",[""])[0])
     except (ValueError, UnicodeError) as exc:
         raise HTTPException(400, "Ungültige Kartenaktion") from exc
+    return RedirectResponse("/plugins/cards",status_code=303)
+
+
+def enrollment_read():
+    import json, time
+    try:
+        with open("/run/smartterminal-nfc/status.json") as stream:
+            data = json.loads(stream.read(8192))
+        if not 0 <= time.time()-data["updated"] <= 3:
+            return {}
+        return data
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+from threading import Lock
+_enrollment_lock = Lock()
+
+def enroll_card(name):
+    import time
+    from app.plugins.cards import register
+    if not _enrollment_lock.acquire(blocking=False):
+        raise ValueError("Registrierung läuft bereits")
+    try:
+        if enrollment_read().get("state") != "waiting":
+            raise ValueError("NFC-Dienst nicht bereit oder Karte noch aufgelegt")
+        deadline = time.monotonic()+45
+        first = None
+        first_event = None
+        removed = False
+        while time.monotonic() < deadline:
+            data = enrollment_read()
+            state = data.get("state")
+            if state not in ("waiting", "card_present"):
+                raise ValueError("NFC-Leser nicht verfügbar")
+            if state == "waiting" and first is not None:
+                removed = True
+            if state == "card_present":
+                uid = data.get("uid")
+                event = data.get("event_id")
+                if not uid or not event:
+                    raise ValueError("Keine lesbare UID")
+                if data.get("possibly_random"):
+                    raise ValueError("Möglicherweise zufällige UID; Registrierung abgelehnt")
+                if first is None:
+                    first, first_event = uid, event
+                elif removed and event != first_event:
+                    return register(first, uid, name)
+            time.sleep(0.2)
+        raise ValueError("Zeitlimit: Karte zweimal auflegen und dazwischen entfernen")
+    finally:
+        _enrollment_lock.release()
+
+
+@app.post("/plugins/cards/register", response_class=HTMLResponse)
+async def cards_register(request: Request, _=Depends(authenticate)):
+    from starlette.concurrency import run_in_threadpool
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=2)
+        if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+            raise HTTPException(403)
+        name = form.get("name",[""])[0].strip()
+        if not 1 <= len(name) <= 120:
+            raise ValueError("Ungültiger Kartenname")
+        await run_in_threadpool(enroll_card, name)
+    except (ValueError, UnicodeError) as exc:
+        return page("plugins","<p>"+html.escape(str(exc))+'</p><p><a href="/plugins/cards">Zurück</a></p>')
     return RedirectResponse("/plugins/cards",status_code=303)
