@@ -574,7 +574,7 @@ async def reader_test(request: Request, _=Depends(authenticate)):
 def cards_page(_=Depends(authenticate)):
     from app.plugins.cards import list_cards
     body = "<h2>NFC-Kartenverwaltung (1.5.0-dev)</h2><p>Lokale Kartenkennungen; keine Authentifizierung oder Buchung.</p>"
-    body += '<p>Karte zunächst entfernen. Registrierung starten, dann Karte zweimal auflegen und jeweils entfernen.</p><form method="post" action="/plugins/cards/register"><input type="hidden" name="csrf" value="'+CSRF+'"><input name="name" maxlength="120" required placeholder="Kartenname"><button>Neue NFC-Karte registrieren</button></form>'
+    body += '<p>Karte zunächst entfernen. Registrierung starten, dann Karte zweimal auflegen und jeweils entfernen.</p><form id="card-enrollment" method="post" action="/plugins/cards/register"><input type="hidden" name="csrf" value="'+CSRF+'"><input name="name" maxlength="120" required placeholder="Kartenname"><button>Neue NFC-Karte registrieren</button></form><p id="enrollment-progress" role="status"></p><script src="/plugins/cards/live.js" defer></script>'
     for card in list_cards():
         body += table({"ID":str(card["id"]), "Name":card["name"], "Kennung":"••••"+card["uid"][-4:], "Status":"Aktiv" if card["enabled"] else "Gesperrt", "Erstellt":card["created_at"]})
         body += '<form method="post" action="/plugins/cards/change"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="id" value="'+str(card["id"])+'"><button name="action" value="'+("disable" if card["enabled"] else "enable")+'">'+("Sperren" if card["enabled"] else "Aktivieren")+'</button> <button name="action" value="delete">Löschen</button></form>'
@@ -618,8 +618,10 @@ def enrollment_read():
 
 from threading import Lock
 _enrollment_lock = Lock()
+_enrollment_progress = "Bereit"
 
 def enroll_card(name):
+    global _enrollment_progress
     import time
     from app.plugins.cards import register
     if not _enrollment_lock.acquire(blocking=False):
@@ -627,6 +629,7 @@ def enroll_card(name):
     try:
         if enrollment_read().get("state") != "waiting":
             raise ValueError("NFC-Dienst nicht bereit oder Karte noch aufgelegt")
+        _enrollment_progress = "Karte zum ersten Mal auflegen"
         deadline = time.monotonic()+45
         first = None
         first_event = None
@@ -638,6 +641,7 @@ def enroll_card(name):
                 raise ValueError("NFC-Leser nicht verfügbar")
             if state == "waiting" and first is not None:
                 removed = True
+                _enrollment_progress = "Karte erneut auflegen"
             if state == "card_present":
                 uid = data.get("uid")
                 event = data.get("event_id")
@@ -647,11 +651,13 @@ def enroll_card(name):
                     raise ValueError("Möglicherweise zufällige UID; Registrierung abgelehnt")
                 if first is None:
                     first, first_event = uid, event
+                    _enrollment_progress = "Karte entfernen"
                 elif removed and event != first_event:
                     return register(first, uid, name)
             time.sleep(0.2)
         raise ValueError("Zeitlimit: Karte zweimal auflegen und dazwischen entfernen")
     finally:
+        _enrollment_progress = "Bereit"
         _enrollment_lock.release()
 
 
@@ -676,3 +682,50 @@ async def cards_register(request: Request, _=Depends(authenticate)):
     except (ValueError, UnicodeError) as exc:
         return page("plugins","<p>"+html.escape(str(exc))+'</p><p><a href="/plugins/cards">Zurück</a></p>')
     return RedirectResponse("/plugins/cards",status_code=303)
+
+
+@app.get("/plugins/cards/progress")
+def cards_progress(_=Depends(authenticate)):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"message": _enrollment_progress}, headers={"Cache-Control":"no-store"})
+
+
+@app.get("/plugins/cards/live.js")
+def cards_live_script(_=Depends(authenticate)):
+    from fastapi.responses import Response
+    return Response("""(() => {
+const form = document.getElementById('card-enrollment');
+const status = document.getElementById('enrollment-progress');
+if (!form || !status) return;
+form.addEventListener('submit', async event => {
+ event.preventDefault();
+ const button = form.querySelector('button');
+ if (button.disabled) return;
+ const body = new URLSearchParams(new FormData(form));
+ button.disabled = true;
+ status.textContent = 'Registrierung startet – Karte noch nicht auflegen';
+ let running = true;
+ async function poll() {
+   if (!running) return;
+   try {
+     const response = await fetch('/plugins/cards/progress', {cache:'no-store'});
+     if (response.ok) {
+       const data = await response.json();
+       if (running && data.message !== 'Bereit') status.textContent = data.message;
+     }
+   } catch (_) {}
+   if (running) setTimeout(poll, 350);
+ }
+ poll();
+ try {
+   const response = await fetch(form.action, {method:'POST', body});
+   running = false;
+   if (response.redirected) { location.assign(response.url); return; }
+   const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+   const paragraphs = Array.from(doc.querySelectorAll('p')).map(p => p.textContent);
+   status.textContent = paragraphs.join(' ') || 'Registrierung fehlgeschlagen';
+ } catch (_) {
+   status.textContent = 'Verbindung unterbrochen. Kartenübersicht prüfen.';
+ } finally { running = false; button.disabled = false; }
+});
+})();""", media_type="application/javascript", headers={"Cache-Control":"no-store"})
