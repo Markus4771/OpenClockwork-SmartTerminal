@@ -99,7 +99,7 @@ def section_page(section: str, _=Depends(authenticate)):
     elif section == "terminal":
         body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + '<h2>Gerätekopplung vorbereiten</h2><form method="post" action="/terminal/prepare"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Gerätename<input name="name" maxlength="120" required value="'+html.escape(device_name(), quote=True)+'"></label><button>Gerätenamen speichern</button></form><p>Die bestehende Kopplung bleibt bis zur bestätigten Neukopplung aktiv.</p>' + pairing_form()
     elif section == "plugins":
-        body = "<p>Plugin-Schnittstelle: "+str(API_VERSION)+"</p>" + "".join("<h2>"+html.escape(p.name)+"</h2>"+table({"Plugin-ID":p.id,"Typ":p.kind,"Status":p.status}) for p in catalog()) + "<p>Derzeit nur Übersicht. Keine Installation oder Aktivierung über die Oberfläche.</p>"
+        body = plugin_settings_page()
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
@@ -269,3 +269,44 @@ async def web_pair(request: Request, _=Depends(authenticate)):
             if temp:
                 Path(temp).unlink(missing_ok=True)
     return page("terminal",table({"Ergebnis":result})+'<p><a href="/terminal">Zurück</a></p>')
+
+
+def plugin_settings_page():
+    draft()
+    with sqlite3.connect(DB) as db:
+        saved = dict(db.execute("SELECT key,value FROM settings WHERE key LIKE 'plugin_requested:%'"))
+    body = "<p>Plugin-Schnittstelle: "+str(API_VERSION)+"</p><p>Geplante Module können vorgemerkt werden. Eine Vormerkung lädt keinen Code und aktiviert keine Buchungsmethode.</p>"
+    for p in catalog():
+        requested = saved.get("plugin_requested:"+p.id) == "1"
+        body += "<h2>"+html.escape(p.name)+"</h2>"+table({"Plugin-ID":p.id,"Typ":p.kind,"Status":p.status})
+        if p.id == "pin":
+            body += "<p>Geschützt: PIN bleibt unverändert verfügbar.</p>"
+        elif p.id == "simulator":
+            body += "<p>Simulator ist nur im separat konfigurierten Demo-Modus nutzbar.</p>"
+        else:
+            body += '<form method="post" action="/plugins/settings"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="plugin" value="'+html.escape(p.id,quote=True)+'"><input type="hidden" name="requested" value="'+("0" if requested else "1")+'"><p>Vorgemerkt: '+("Ja" if requested else "Nein")+'</p><button>'+("Vormerkung entfernen" if requested else "Zur Aktivierung vormerken")+'</button></form>'
+    return body
+
+@app.post("/plugins/settings")
+async def save_plugin_settings(request: Request, _=Depends(authenticate)):
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=4)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    plugin = form.get("plugin",[""])[0]
+    requested = form.get("requested",[""])[0]
+    if plugin not in {p.id for p in catalog() if p.id not in {"pin","simulator"}} or requested not in {"0","1"}:
+        raise HTTPException(400,"Ungültige Plugin-Einstellung")
+    draft()
+    with sqlite3.connect(DB) as db:
+        db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("plugin_requested:"+plugin,requested))
+    return RedirectResponse("/plugins",status_code=303)
