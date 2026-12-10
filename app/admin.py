@@ -478,7 +478,7 @@ async def nfc_config_save(request: Request, _=Depends(authenticate)):
 @app.get("/plugins/nfc-status", response_class=HTMLResponse)
 def nfc_status_page(_=Depends(authenticate)):
     return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() + nfc_controls() + nfc_reader_config() + nfc_dependencies() +
-                '<p><a href="/plugins/nfc-status">Status aktualisieren</a> | <a href="/plugins">Zurück</a></p>')
+                '<p><a href="/plugins/cards">Kartenverwaltung</a> | <a href="/plugins/nfc-status">Status aktualisieren</a> | <a href="/plugins">Zurück</a></p>')
 
 
 def plugin_settings_page():
@@ -568,3 +568,37 @@ async def reader_test(request: Request, _=Depends(authenticate)):
     except ValueError:
         fields = {"Status":"Ungültige Testeingabe"}
     return page("plugins",table(fields)+extra+'<p>Keine Authentifizierung, keine Buchung, keine Speicherung des Kartenwerts.</p><p><a href="/plugins">Zurück</a></p>')
+
+
+@app.get("/plugins/cards", response_class=HTMLResponse)
+def cards_page(_=Depends(authenticate)):
+    from app.plugins.cards import list_cards
+    body = "<h2>NFC-Kartenverwaltung (1.5.0-dev)</h2><p>Lokale Kartenkennungen; keine Authentifizierung oder Buchung.</p>"
+    body += '<p>Registrierung über das Lesegerät folgt. Bestehende Karten können hier verwaltet werden.</p>'
+    for card in list_cards():
+        body += table({"ID":str(card["id"]), "Name":card["name"], "Kennung":"••••"+card["uid"][-4:], "Status":"Aktiv" if card["enabled"] else "Gesperrt", "Erstellt":card["created_at"]})
+        body += '<form method="post" action="/plugins/cards/change"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="id" value="'+str(card["id"])+'"><button name="action" value="'+("disable" if card["enabled"] else "enable")+'">'+("Sperren" if card["enabled"] else "Aktivieren")+'</button> <button name="action" value="delete">Löschen</button></form>'
+    if not list_cards():
+        body += "<p>Noch keine Karten registriert.</p>"
+    return page("plugins",body+'<p><a href="/plugins/nfc-status">Zurück zum NFC-Status</a></p>')
+
+
+@app.post("/plugins/cards/change")
+async def cards_change(request: Request, _=Depends(authenticate)):
+    from app.plugins.cards import change_card
+    from starlette.concurrency import run_in_threadpool
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=3)
+        if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+            raise HTTPException(403)
+        await run_in_threadpool(change_card, int(form.get("id",[""])[0]), form.get("action",[""])[0])
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(400, "Ungültige Kartenaktion") from exc
+    return RedirectResponse("/plugins/cards",status_code=303)
