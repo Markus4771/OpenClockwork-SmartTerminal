@@ -20,7 +20,12 @@ def main():
                 break
             request += chunk
         actions = {b"enable\n": "enable", b"disable\n": "disable"}
-        if request not in actions:
+        if request == b"logs\n":
+            p = subprocess.run(["/usr/bin/journalctl", "--unit=smartterminal-nfc.service",
+                                "--lines=50", "--no-pager", "--output=short-iso"],
+                               capture_output=True, text=True, timeout=15)
+            result = {"returncode": p.returncode, "stderr": p.stderr[:1000], "stdout": p.stdout[-12000:]}
+        elif request not in actions:
             result = {"returncode": 1, "stderr": "Invalid action"}
         else:
             p = subprocess.run(["/usr/bin/systemctl", "--no-ask-password", actions[request],
