@@ -339,9 +339,61 @@ def nfc_live_panel():
     return '<div id="nfc-live">' + table(nfc_status_fields()) + '</div><script src="/plugins/nfc-status/live.js" defer></script><p>Live-Status: automatische Aktualisierung jede Sekunde.</p>'
 
 
+NFC_UNIT = "smartterminal-nfc.service"
+NFC_ACTIONS = {"start", "stop", "restart", "enable", "disable"}
+
+
+def nfc_systemctl(action):
+    import subprocess
+    if action not in NFC_ACTIONS | {"is-active", "is-enabled"}:
+        raise ValueError("Invalid action")
+    return subprocess.run(["/usr/bin/systemctl", "--no-ask-password", action, NFC_UNIT],
+                          capture_output=True, text=True, timeout=15, check=False)
+
+
+def nfc_controls():
+    try:
+        fields = {"systemd": nfc_systemctl("is-active").stdout.strip(),
+                  "Autostart": nfc_systemctl("is-enabled").stdout.strip()}
+    except (OSError, __import__("subprocess").TimeoutExpired):
+        fields = {"systemd": "Nicht erreichbar"}
+    buttons = "".join('<button name="action" value="'+a+'">'+label+'</button> ' for a,label in
+                      [("start","Starten"),("stop","Stoppen"),("restart","Neu starten"),
+                       ("enable","Autostart aktivieren"),("disable","Autostart deaktivieren")])
+    return table(fields) + '<form method="post" action="/plugins/nfc-control"><input type="hidden" name="csrf" value="'+CSRF+'">'+buttons+'</form>'
+
+
+@app.post("/plugins/nfc-control", response_class=HTMLResponse)
+async def nfc_control(request: Request, _=Depends(authenticate)):
+    import subprocess
+    from starlette.concurrency import run_in_threadpool
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=2)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    action = form.get("action",[""])[0]
+    if action not in NFC_ACTIONS:
+        raise HTTPException(400)
+    try:
+        result = await run_in_threadpool(nfc_systemctl, action)
+        message = "Aktion erfolgreich" if result.returncode == 0 else "Aktion fehlgeschlagen: " + result.stderr[:1000]
+    except (OSError, subprocess.TimeoutExpired):
+        message = "Dienststeuerung nicht erreichbar oder Zeitlimit überschritten"
+    return page("plugins", "<p>"+html.escape(message)+'</p><p><a href="/plugins/nfc-status">Zurück zum NFC-Status</a></p>')
+
+
 @app.get("/plugins/nfc-status", response_class=HTMLResponse)
 def nfc_status_page(_=Depends(authenticate)):
-    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() +
+    return page("plugins", "<h2>NFC-Hintergrunddienst</h2>" + nfc_live_panel() + nfc_controls() +
                 '<p><a href="/plugins/nfc-status">Status aktualisieren</a> | <a href="/plugins">Zurück</a></p>')
 
 
@@ -412,7 +464,11 @@ async def reader_test(request: Request, _=Depends(authenticate)):
     try:
         if reader == "nfc_card":
             from starlette.concurrency import run_in_threadpool
-            fields = await run_in_threadpool(pcsc_card_test, value)
+            state = await run_in_threadpool(nfc_systemctl, "is-active")
+            if state.stdout.strip() not in {"inactive", "failed"}:
+                fields = {"Status": "Bitte zuerst NFC-Hintergrunddienst stoppen."}
+            else:
+                fields = await run_in_threadpool(pcsc_card_test, value)
         elif reader == "nfc_pcsc":
             from starlette.concurrency import run_in_threadpool
             status, devices = await run_in_threadpool(pcsc_devices)
