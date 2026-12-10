@@ -1,0 +1,73 @@
+"""Local NFC diagnostics only; never book or authenticate."""
+import json
+import os
+import time
+from pathlib import Path
+from app.plugins.readers import pcsc_uid
+
+VERSION = "1.4.0"
+STATUS = Path("/run/smartterminal-nfc/status.json")
+
+def publish(**fields):
+    temp = STATUS.with_suffix(".tmp")
+    temp.write_text(json.dumps({"version": VERSION, "updated": time.time(), **fields}), encoding="utf-8")
+    os.chmod(temp, 0o640)
+    temp.replace(STATUS)
+
+def monitor():
+    from smartcard import scard
+    rc, ctx = scard.SCardEstablishContext(scard.SCARD_SCOPE_SYSTEM)
+    if rc != scard.SCARD_S_SUCCESS:
+        raise RuntimeError("PC/SC context unavailable")
+    try:
+        rc, names = scard.SCardListReaders(ctx, [])
+        if rc != scard.SCARD_S_SUCCESS or not names:
+            publish(state="no_reader")
+            time.sleep(2)
+            return
+        selected = os.environ.get("SMARTTERMINAL_NFC_READER")
+        if selected:
+            names = [n for n in names if n == selected]
+        if len(names) != 1:
+            publish(state="select_reader", reader_count=len(names))
+            time.sleep(2)
+            return
+        reader = names[0]
+        present = False
+        state = scard.SCARD_STATE_UNAWARE
+        details = {}
+        while True:
+            rc, events = scard.SCardGetStatusChange(ctx, 1000, [(reader, state)])
+            if rc == scard.SCARD_S_SUCCESS:
+                _, state, atr = events[0]
+                state &= ~scard.SCARD_STATE_CHANGED
+                if state & (scard.SCARD_STATE_UNKNOWN | scard.SCARD_STATE_UNAVAILABLE):
+                    return
+                if state & scard.SCARD_STATE_PRESENT:
+                    if not present:
+                        info = pcsc_uid(ctx, reader)
+                        uid = info.get("UID", "")
+                        details = {"uid_available": bool(uid),
+                                   "uid_length": info.get("UID-Länge"),
+                                   "possibly_random": len(uid.split()) == 4 and uid.startswith("08 "),
+                                   "atr_available": bool(atr)}
+                    present = True
+                elif state & scard.SCARD_STATE_EMPTY:
+                    present = False
+                    details = {}
+            elif rc != scard.SCARD_E_TIMEOUT:
+                return
+            publish(state="card_present" if present else "waiting", reader=reader, **details)
+    finally:
+        scard.SCardReleaseContext(ctx)
+
+def main():
+    while True:
+        try:
+            monitor()
+        except Exception as exc:
+            publish(state="unavailable", error=type(exc).__name__)
+        time.sleep(2)
+
+if __name__ == "__main__":
+    main()
