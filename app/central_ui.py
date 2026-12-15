@@ -1,0 +1,66 @@
+"""Local administration UI. Serve only over trusted HTTPS or loopback."""
+from fastapi.responses import HTMLResponse, Response
+
+HTML = """<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SmartTerminal-Zentrale</title><link rel="stylesheet" href="/admin/style.css">
+<script src="/admin/ui.js" defer></script></head><body>
+<header><h1>SmartTerminal-Zentrale</h1><p>Version 1.6.0-dev</p></header>
+<main><form id="login"><label>Administrator-Zugangsschlüssel <input id="token" type="password" required autocomplete="off"></label> <button>Anmelden</button></form>
+<p id="status" role="status"></p><section id="dashboard" hidden>
+<button id="logout">Abmelden</button> <button id="refresh">Aktualisieren</button>
+<h2>Dashboard</h2><p id="counts"></p>
+<h2>Terminalverwaltung</h2><form id="terminal"><input name="name" required maxlength="120" placeholder="Terminalname"><button>Terminal registrieren</button></form>
+<p id="newtoken"></p><div id="terminals"></div>
+<h2>NFC-Kartenverwaltung</h2><form id="card"><input name="name" required maxlength="120" placeholder="Kartenname"><input name="first" required maxlength="64" placeholder="Erste UID"><input name="second" required maxlength="64" placeholder="Zweite UID"><button>Karte registrieren</button></form><div id="cards"></div>
+<h2>Ereignisprotokoll</h2><div id="audit"></div>
+</section></main></body></html>"""
+
+CSS = """body{font:16px system-ui,sans-serif;margin:0;background:#f4f6f8;color:#182435}header{background:#20354b;color:white;padding:20px}main{max-width:1000px;margin:auto;padding:20px}h2{border-bottom:1px solid #ccd3da;padding-bottom:8px}input,button{font:inherit;padding:9px;margin:4px;border:1px solid #aab5bf;border-radius:5px}button{cursor:pointer;background:#e6edf4}table{width:100%;border-collapse:collapse;background:white}td,th{text-align:left;padding:10px;border-bottom:1px solid #ddd}#newtoken{overflow-wrap:anywhere}"""
+
+JS = """'use strict';
+let token = '';
+const el = id => document.getElementById(id);
+async function api(path, method='GET', body) {
+ const response = await fetch('/api/admin/'+path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
+ if(!response.ok) throw Error('Anfrage fehlgeschlagen: '+response.status);
+ return response.json();
+}
+function table(id, rows, columns, actions) {
+ const t=document.createElement('table'), head=t.insertRow();
+ for(const key of columns){const th=document.createElement('th');th.textContent=key;head.append(th);}
+ if(actions){const th=document.createElement('th');th.textContent='Aktion';head.append(th);}
+ for(const row of rows){
+  const tr=t.insertRow();
+  for(const key of columns)tr.insertCell().textContent=key==='enabled'?(row[key]?'Aktiv':'Gesperrt'):String(row[key]??'');
+  if(actions){const b=document.createElement('button');b.textContent=row.enabled?'Sperren':'Aktivieren';b.onclick=()=>run(async()=>{await api(id+'/'+row.id,'PATCH',{enabled:!row.enabled});await refresh();});tr.insertCell().append(b);}
+ }
+ el(id).replaceChildren(t);
+}
+async function refresh(){
+ const [cards,terminals,audit]=await Promise.all([api('cards'),api('terminals'),api('audit')]);
+ el('counts').textContent=cards.length+' Karten / '+terminals.length+' Terminals';
+ table('cards',cards,['id','name','uid_suffix','enabled'],true);
+ table('terminals',terminals,['id','name','enabled'],true);
+ table('audit',audit,['created_at','action','target'],false);
+}
+async function run(fn){try{await fn();el('status').textContent='Bereit';}catch(e){el('status').textContent=e.message;}}
+el('login').onsubmit=e=>{e.preventDefault();run(async()=>{token=el('token').value;el('token').value='';try{await refresh();}catch(e){token='';throw e;}el('dashboard').hidden=false;el('login').hidden=true;});};
+el('logout').onclick=()=>{token='';el('dashboard').hidden=true;el('login').hidden=false;for(const id of ['cards','terminals','audit','newtoken','counts'])el(id).replaceChildren();};
+el('refresh').onclick=()=>run(refresh);
+el('terminal').onsubmit=e=>{e.preventDefault();run(async()=>{const result=await api('terminals','POST',Object.fromEntries(new FormData(e.target)));el('newtoken').textContent='Einmaliger Zugangsschlüssel: '+result.token;e.target.reset();await refresh();});};
+el('card').onsubmit=e=>{e.preventDefault();run(async()=>{await api('cards','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();});};
+"""
+
+def install_ui(app):
+    @app.get("/admin", response_class=HTMLResponse)
+    def admin_page():
+        return HTMLResponse(HTML, headers={"Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'", "Referrer-Policy":"no-referrer"})
+
+    @app.get("/admin/style.css")
+    def admin_css():
+        return Response(CSS, media_type="text/css")
+
+    @app.get("/admin/ui.js")
+    def admin_js():
+        return Response(JS, media_type="application/javascript")
