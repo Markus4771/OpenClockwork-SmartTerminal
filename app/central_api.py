@@ -1,0 +1,100 @@
+"""Central registry API. Deploy behind HTTPS; default local testing only."""
+import os
+import secrets
+from pathlib import Path
+from fastapi import FastAPI, Depends, HTTPException
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel, Field
+from app.central_registry import Registry, VERSION
+
+bearer = HTTPBearer(auto_error=False)
+
+class CardInput(BaseModel):
+    first: str = Field(max_length=64)
+    second: str = Field(max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+
+class TerminalInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+class EnabledInput(BaseModel):
+    enabled: bool
+
+class LookupInput(BaseModel):
+    uid: str = Field(max_length=64)
+
+def create_app(registry, admin_token):
+    if len(admin_token) < 32:
+        raise ValueError("Administrator token must have at least 32 characters")
+    app = FastAPI(title="SmartTerminal Central", version=VERSION,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def no_cache(request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def token(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+        if credentials is None or len(credentials.credentials) > 256:
+            raise HTTPException(401, "Unauthorized")
+        return credentials.credentials
+
+    def admin(value: str = Depends(token)):
+        if not secrets.compare_digest(value.encode(), admin_token.encode()):
+            raise HTTPException(403, "Forbidden")
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "version": VERSION}
+
+    @app.get("/api/admin/cards", dependencies=[Depends(admin)])
+    def cards():
+        with registry.transaction() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT id,name,enabled,substr(uid,-4) AS uid_suffix FROM central_cards ORDER BY id")]
+
+    @app.get("/api/admin/terminals", dependencies=[Depends(admin)])
+    def terminals():
+        with registry.transaction() as db:
+            return [dict(row) for row in db.execute("SELECT id,name,enabled FROM terminals ORDER BY id")]
+
+    @app.post("/api/admin/cards", status_code=201, dependencies=[Depends(admin)])
+    def register(body: CardInput):
+        try:
+            return {"id": registry.register_card(body.first,body.second,body.name)}
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from exc
+
+    @app.post("/api/admin/terminals", status_code=201, dependencies=[Depends(admin)])
+    def provision(body: TerminalInput):
+        try:
+            ident, secret = registry.provision_terminal(body.name)
+            return {"id":ident,"token":secret}
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from exc
+
+    @app.patch("/api/admin/{kind}/{ident}", dependencies=[Depends(admin)])
+    def enabled(kind: str, ident: int, body: EnabledInput):
+        kinds = {"cards":"card","terminals":"terminal"}
+        if kind not in kinds:
+            raise HTTPException(404)
+        try:
+            registry.set_enabled(kinds[kind],ident,body.enabled)
+        except ValueError as exc:
+            raise HTTPException(404,str(exc)) from exc
+        return {"enabled":body.enabled}
+
+    @app.post("/api/terminal/lookup")
+    def lookup(body: LookupInput, value: str = Depends(token)):
+        try:
+            return registry.lookup(value,body.uid)
+        except PermissionError as exc:
+            raise HTTPException(403,"Forbidden") from exc
+
+    return app
+
+def factory():
+    secret = Path(os.environ["SMARTTERMINAL_CENTRAL_TOKEN_FILE"]).read_text().strip()
+    registry = Registry(Path(os.environ["SMARTTERMINAL_CENTRAL_DB"]))
+    return create_app(registry,secret)
