@@ -18,6 +18,12 @@ done
 install -o root -g root -m 0644 "$ROOT/app/plugins/cards.py" /opt/smartterminal-central/app/plugins/cards.py
 python3 -m venv /opt/smartterminal-central/.venv
 /opt/smartterminal-central/.venv/bin/python -m pip install 'fastapi>=0.115,<1' 'uvicorn>=0.30,<1'
+# Allow the service account to read and execute root-owned application code.
+# Also repair permissions from earlier installations; keep secrets outside this tree.
+chgrp -R smartterminal-central /opt/smartterminal-central
+chmod -R g+rX /opt/smartterminal-central
+runuser -u smartterminal-central -- /opt/smartterminal-central/.venv/bin/python -c 'import fastapi, uvicorn'
+
 TOKEN=/etc/smartterminal-central/admin.token
 if [[ ! -e "$TOKEN" ]]; then
     python3 -c 'import secrets; print(secrets.token_urlsafe(48))' > "$TOKEN"
