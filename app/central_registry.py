@@ -1,0 +1,102 @@
+"""Central registry storage only; no authentication of employees or bookings."""
+import hashlib
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from app.plugins.cards import verified_uid
+
+VERSION = "1.6.0-dev"
+
+
+class Registry:
+    def __init__(self, path):
+        self.path = path
+        with self.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS central_cards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS terminals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS audit (
+                id INTEGER PRIMARY KEY, action TEXT NOT NULL,
+                target INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )""")
+
+    @contextmanager
+    def transaction(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def name(value):
+        value = value.strip()
+        if not 1 <= len(value) <= 120:
+            raise ValueError("Invalid name")
+        return value
+
+    @staticmethod
+    def digest(token):
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def audit(db, action, target):
+        db.execute("INSERT INTO audit(action,target) VALUES (?,?)", (action,target))
+
+    def register_card(self, first, second, name):
+        uid = verified_uid(first, second)
+        with self.transaction() as db:
+            try:
+                ident = db.execute("INSERT INTO central_cards(uid,name) VALUES (?,?)",
+                                   (uid,self.name(name))).lastrowid
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("Duplicate card") from exc
+            self.audit(db, "card.register", ident)
+            return ident
+
+    def provision_terminal(self, name):
+        token = secrets.token_urlsafe(32)
+        with self.transaction() as db:
+            try:
+                ident = db.execute("INSERT INTO terminals(name,token_hash) VALUES (?,?)",
+                                   (self.name(name),self.digest(token))).lastrowid
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("Duplicate terminal") from exc
+            self.audit(db, "terminal.provision", ident)
+            return ident, token
+
+    def set_enabled(self, kind, ident, enabled):
+        if kind not in ("card","terminal") or type(enabled) is not bool:
+            raise ValueError("Invalid action")
+        sql = ("UPDATE central_cards SET enabled=? WHERE id=?" if kind == "card"
+               else "UPDATE terminals SET enabled=? WHERE id=?")
+        with self.transaction() as db:
+            if db.execute(sql,(int(enabled),ident)).rowcount != 1:
+                raise ValueError("Unknown record")
+            self.audit(db, kind + (".enable" if enabled else ".disable"), ident)
+
+    def lookup(self, token, uid):
+        if not isinstance(token,str) or not 1 <= len(token) <= 128:
+            raise PermissionError("Invalid terminal")
+        with self.transaction() as db:
+            terminal = db.execute("SELECT id FROM terminals WHERE token_hash=? AND enabled=1",
+                                  (self.digest(token),)).fetchone()
+            if terminal is None:
+                raise PermissionError("Invalid terminal")
+            try:
+                uid = verified_uid(uid,uid)
+            except ValueError:
+                return {"recognized": False}
+            card = db.execute("SELECT id FROM central_cards WHERE uid=? AND enabled=1",
+                              (uid,)).fetchone()
+            return {"recognized": card is not None}
