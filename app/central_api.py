@@ -92,6 +92,14 @@ def create_app(registry, admin_token):
         except PermissionError as exc:
             raise HTTPException(403,"Forbidden") from exc
 
+    @app.get("/api/admin/audit", dependencies=[Depends(admin)])
+    def audit():
+        with registry.transaction() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT action,target,created_at FROM audit ORDER BY id DESC LIMIT 100")]
+
+    from app.central_ui import install_ui
+    install_ui(app)
     return app
 
 def factory():
