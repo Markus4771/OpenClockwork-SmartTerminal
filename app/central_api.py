@@ -85,6 +85,20 @@ def create_app(registry, admin_token):
             raise HTTPException(404,str(exc)) from exc
         return {"enabled":body.enabled}
 
+    @app.post("/api/admin/terminals/{ident}/rotate", dependencies=[Depends(admin)])
+    def rotate(ident: int):
+        try:
+            return {"token": registry.rotate_terminal(ident)}
+        except ValueError as exc:
+            raise HTTPException(404, "Unknown terminal") from exc
+
+    @app.get("/api/terminal/status")
+    def terminal_status(value: str = Depends(token)):
+        try:
+            return registry.terminal_status(value)
+        except PermissionError as exc:
+            raise HTTPException(403, "Forbidden") from exc
+
     @app.post("/api/terminal/lookup")
     def lookup(body: LookupInput, value: str = Depends(token)):
         try:
