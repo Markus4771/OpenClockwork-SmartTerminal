@@ -53,7 +53,7 @@ def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
 
 DB = Path(os.getenv("SMARTTERMINAL_ADMIN_DB", "/var/lib/smartterminal-admin/settings.sqlite3"))
 CSRF = hmac.new(password.encode(), b"smartterminal-admin-form-v1", hashlib.sha256).hexdigest()
-MENU = {"": "Übersicht", "server": "Server", "terminal": "Terminal", "plugins": "Plugins", "network": "Netzwerk", "system": "System", "services": "Dienste", "updates": "Updates", "security": "Sicherheit", "logs": "Protokolle"}
+MENU = {"": "Übersicht", "server": "Server", "terminal": "Terminal", "central": "Zentralverwaltung", "plugins": "Plugins", "network": "Netzwerk", "system": "System", "services": "Dienste", "updates": "Updates", "security": "Sicherheit", "logs": "Protokolle"}
 
 def draft():
     with sqlite3.connect(DB) as db:
@@ -99,6 +99,8 @@ def section_page(section: str, _=Depends(authenticate)):
         body = table(status()) + '<h2>Serveradresse vorbereiten</h2><form method="post" action="/server"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Neue Serveradresse<input name="url" required maxlength="250" value="'+html.escape(draft(), quote=True)+'"></label><button>Entwurf speichern</button></form><p>Nur Entwurf: keine Verbindung zum neuen Server und keine Änderung am Stempeldienst. Der Status oben prüft ausschließlich den aktiven Server.</p>' + '<form method="post" action="/server/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Gespeicherten Entwurf testen</button></form>'
     elif section == "terminal":
         body = table(status()) + table({"Konfigurationsquelle": "Zentrale Datei" if os.getenv("SMARTTERMINAL_CONFIG_FILE") else "Systemd-Umgebung", "Gerätetoken vorhanden": "Ja" if config.token_file and Path(config.token_file).is_file() else "Nein"}) + '<h2>Gerätekopplung vorbereiten</h2><form method="post" action="/terminal/prepare"><input type="hidden" name="csrf" value="'+CSRF+'"><label>Gerätename<input name="name" maxlength="120" required value="'+html.escape(device_name(), quote=True)+'"></label><button>Gerätenamen speichern</button></form><p>Die bestehende Kopplung bleibt bis zur bestätigten Neukopplung aktiv.</p>' + pairing_form()
+    elif section == "central":
+        body = central_page()
     elif section == "plugins":
         body = plugin_settings_page()
     elif section == "system":
@@ -778,3 +780,47 @@ async def cards_cancel(request: Request, _=Depends(authenticate)):
                 _enrollment_cancel.set()
     await run_in_threadpool(cancel)
     return {"requested": True}
+
+
+# Central credentials are provisioned locally by the system administrator.
+CENTRAL_CONFIG = Path("/etc/smartterminal/central.json")
+
+def central_page():
+    fields = {"Konfiguration": "Nicht eingerichtet", "Verbindung": "Nicht getestet"}
+    try:
+        import json
+        data = json.loads(CENTRAL_CONFIG.read_text())
+        fields["Konfiguration"] = "Vorhanden"
+        fields["Server"] = str(data["url"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return table(fields) + '<p>Die Zugangsdaten werden lokal in /etc/smartterminal/central.json eingerichtet. PIN-Buchungen bleiben unabhängig.</p><form method="post" action="/central/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Verbindung testen</button></form>'
+
+@app.post("/central/test", response_class=HTMLResponse)
+async def central_test(request: Request, _=Depends(authenticate)):
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=2)
+    except (ValueError, UnicodeError):
+        raise HTTPException(400)
+    if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+        raise HTTPException(403)
+    def probe():
+        import json
+        from app.central_client import CentralClient
+        try:
+            data = json.loads(CENTRAL_CONFIG.read_text())
+            with CentralClient(data["url"], data["token"], data.get("ca_file")) as client:
+                status = client.status()
+            return {"Verbindung": "Verbunden", "Terminal": status["name"], "Terminal-ID": status["id"]}
+        except Exception:
+            return {"Verbindung": "Fehlgeschlagen", "Hinweis": "Konfiguration, Zertifikat, Netzwerk und Terminalfreigabe prüfen."}
+    from starlette.concurrency import run_in_threadpool
+    fields = await run_in_threadpool(probe)
+    return page("central", table(fields)+'<p><a href="/central">Zurück</a></p>')
