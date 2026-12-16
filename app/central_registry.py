@@ -85,6 +85,25 @@ class Registry:
                 raise ValueError("Unknown record")
             self.audit(db, kind + (".enable" if enabled else ".disable"), ident)
 
+    def terminal_status(self, token):
+        if not isinstance(token, str) or not 1 <= len(token) <= 128:
+            raise PermissionError("Invalid terminal")
+        with self.transaction() as db:
+            row = db.execute("SELECT id,name FROM terminals WHERE token_hash=? AND enabled=1",
+                             (self.digest(token),)).fetchone()
+            if row is None:
+                raise PermissionError("Invalid terminal")
+            return dict(row)
+
+    def rotate_terminal(self, ident):
+        token = secrets.token_urlsafe(32)
+        with self.transaction() as db:
+            if db.execute("UPDATE terminals SET token_hash=? WHERE id=?",
+                          (self.digest(token), ident)).rowcount != 1:
+                raise ValueError("Unknown terminal")
+            self.audit(db, "terminal.rotate", ident)
+        return token
+
     def lookup(self, token, uid):
         if not isinstance(token,str) or not 1 <= len(token) <= 128:
             raise PermissionError("Invalid terminal")
