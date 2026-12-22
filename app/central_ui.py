@@ -5,7 +5,7 @@ HTML = """<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SmartTerminal-Zentrale</title><link rel="stylesheet" href="/admin/style.css">
 <script src="/admin/ui.js" defer></script></head><body>
-<header><h1>SmartTerminal-Zentrale</h1><p>Version 1.7.1-dev</p></header>
+<header><h1>SmartTerminal-Zentrale</h1><p>Version 1.8.0-dev</p></header>
 <main><form id="login"><label>Administrator-Zugangsschlüssel <input id="token" type="password" required autocomplete="off"></label> <button>Anmelden</button></form>
 <p id="status" role="status"></p><section id="dashboard" hidden>
 <button id="logout">Abmelden</button> <button id="refresh">Aktualisieren</button>
@@ -40,7 +40,13 @@ function table(id, rows, columns, actions) {
 async function refresh(){
  const [cards,terminals,audit,pending]=await Promise.all([api('cards'),api('terminals'),api('audit'),api('enrollment')]);
  el('counts').textContent=cards.length+' Karten / '+terminals.length+' Terminals';
- table('cards',cards,['id','name','uid_suffix','enabled'],true);
+ table('cards',cards,['id','name','uid_suffix','personal_no','enabled'],true);
+ const cardRows=el('cards').querySelectorAll('tr');
+ cards.forEach((row,i)=>{
+  const b=document.createElement('button');b.textContent='Personalnummer';
+  b.onclick=()=>{const value=prompt('OpenClockwork-Personalnummer (leer = Zuordnung entfernen)',row.personal_no??'');if(value===null)return;run(async()=>{await api('cards/'+row.id+'/assignment','PUT',{personal_no:value.trim()||null});await refresh();});};
+  cardRows[i+1].lastElementChild.append(b);
+ });
  table('terminals',terminals,['id','name','enabled'],true);
  table('enrollment',pending,['id','name','uid_suffix','terminal','created_at'],false);
  const rows=el('enrollment').querySelectorAll('tr');
