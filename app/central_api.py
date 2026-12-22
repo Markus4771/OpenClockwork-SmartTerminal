@@ -112,6 +112,31 @@ def create_app(registry, admin_token):
             return [dict(row) for row in db.execute(
                 "SELECT action,target,created_at FROM audit ORDER BY id DESC LIMIT 100")]
 
+    @app.post("/api/terminal/enrollment", status_code=201)
+    def propose(body: CardInput, value: str = Depends(token)):
+        try:
+            return {"id": registry.propose(value, body.first, body.second, body.name)}
+        except PermissionError:
+            raise HTTPException(403, "Forbidden")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/api/admin/enrollment", dependencies=[Depends(admin)])
+    def pending():
+        with registry.transaction() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT e.id,e.name,substr(e.uid,-4) AS uid_suffix,t.name AS terminal,e.created_at FROM enrollment e JOIN terminals t ON t.id=e.terminal_id ORDER BY e.id")]
+
+    @app.post("/api/admin/enrollment/{ident}/{decision}", dependencies=[Depends(admin)])
+    def decide(ident: int, decision: str):
+        if decision not in ("approve", "reject"):
+            raise HTTPException(404)
+        try:
+            registry.decide(ident, decision == "approve")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True}
+
     from app.central_ui import install_ui
     install_ui(app)
     return app
