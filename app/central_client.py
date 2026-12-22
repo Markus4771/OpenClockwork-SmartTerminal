@@ -50,3 +50,14 @@ class CentralClient:
         if not isinstance(data, dict) or type(data.get("id")) is not int:
             raise ValueError("Invalid enrollment response")
         return data["id"]
+
+    def identify_card(self, uid):
+        response = self.client.post("/api/terminal/identify-card", json={"uid": uid})
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or type(data.get("recognized")) is not bool:
+            raise ValueError("Invalid card response")
+        number = data.get("personal_no")
+        if number is not None and (not data["recognized"] or not isinstance(number, str) or not 1 <= len(number) <= 64 or not number.isascii() or not number.isdigit()):
+            raise ValueError("Invalid personnel number")
+        return {"recognized": data["recognized"], "personal_no": number}
