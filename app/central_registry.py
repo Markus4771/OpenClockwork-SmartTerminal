@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from app.plugins.cards import verified_uid
 
-VERSION = "1.7.1-dev"
+VERSION = "1.8.0-dev"
 
 
 class Registry:
@@ -16,6 +16,10 @@ class Registry:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 uid TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS card_assignments (
+                card_id INTEGER PRIMARY KEY,
+                personal_no TEXT NOT NULL
             )""")
             db.execute("""CREATE TABLE IF NOT EXISTS terminals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -162,3 +166,24 @@ class Registry:
                 self.audit(db, "card.register", card)
             db.execute("DELETE FROM enrollment WHERE id=?", (ident,))
             self.audit(db, "enrollment.approve" if approve else "enrollment.reject", ident)
+
+    def assign_card(self, ident, personal_no):
+        if personal_no is not None:
+            if not isinstance(personal_no, str) or not 1 <= len(personal_no) <= 64 or not personal_no.isascii() or not personal_no.isdigit():
+                raise ValueError("Invalid personnel number")
+        with self.transaction() as db:
+            if not db.execute("SELECT 1 FROM central_cards WHERE id=?", (ident,)).fetchone():
+                raise ValueError("Unknown card")
+            if personal_no is None:
+                db.execute("DELETE FROM card_assignments WHERE card_id=?", (ident,))
+            else:
+                db.execute("INSERT INTO card_assignments(card_id,personal_no) VALUES (?,?) ON CONFLICT(card_id) DO UPDATE SET personal_no=excluded.personal_no", (ident,personal_no))
+            self.audit(db, "card.unassign" if personal_no is None else "card.assign", ident)
+
+    def identify_card(self, token, uid):
+        with self.transaction() as db:
+            if not db.execute("SELECT 1 FROM terminals WHERE token_hash=? AND enabled=1", (self.digest(token),)).fetchone():
+                raise PermissionError("Invalid terminal")
+            uid = verified_uid(uid, uid)
+            row = db.execute("SELECT a.personal_no FROM central_cards c LEFT JOIN card_assignments a ON a.card_id=c.id WHERE c.uid=? AND c.enabled=1", (uid,)).fetchone()
+            return {"recognized": row is not None, "personal_no": row["personal_no"] if row else None}
