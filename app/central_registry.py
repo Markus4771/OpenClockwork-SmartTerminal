@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from app.plugins.cards import verified_uid
 
-VERSION = "1.6.0-dev"
+VERSION = "1.7.1-dev"
 
 
 class Registry:
@@ -21,6 +21,12 @@ class Registry:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS enrollment (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, terminal_id INTEGER NOT NULL,
+                uid TEXT NOT NULL, name TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(terminal_id, uid)
             )""")
             db.execute("""CREATE TABLE IF NOT EXISTS audit (
                 id INTEGER PRIMARY KEY, action TEXT NOT NULL,
@@ -119,3 +125,40 @@ class Registry:
             card = db.execute("SELECT id FROM central_cards WHERE uid=? AND enabled=1",
                               (uid,)).fetchone()
             return {"recognized": card is not None}
+
+    def propose(self, token, first, second, name):
+        uid = verified_uid(first, second)
+        name = self.name(name)
+        with self.transaction() as db:
+            terminal = db.execute("SELECT id FROM terminals WHERE token_hash=? AND enabled=1",
+                                  (self.digest(token),)).fetchone()
+            if terminal is None:
+                raise PermissionError("Invalid terminal")
+            if db.execute("SELECT 1 FROM central_cards WHERE uid=?", (uid,)).fetchone():
+                raise ValueError("Card already registered")
+            if db.execute("SELECT count(*) FROM enrollment WHERE terminal_id=?", (terminal["id"],)).fetchone()[0] >= 20:
+                raise ValueError("Pending request limit reached")
+            try:
+                ident = db.execute("INSERT INTO enrollment(terminal_id,uid,name) VALUES (?,?,?)",
+                                   (terminal["id"],uid,name)).lastrowid
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("Request already pending") from exc
+            self.audit(db, "enrollment.propose", ident)
+            return ident
+
+    def decide(self, ident, approve):
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM enrollment WHERE id=?", (ident,)).fetchone()
+            if row is None:
+                raise ValueError("Unknown request")
+            if approve:
+                if not db.execute("SELECT 1 FROM terminals WHERE id=? AND enabled=1", (row["terminal_id"],)).fetchone():
+                    raise ValueError("Terminal disabled")
+                try:
+                    card = db.execute("INSERT INTO central_cards(uid,name) VALUES (?,?)",
+                                      (row["uid"],row["name"])).lastrowid
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError("Card already registered") from exc
+                self.audit(db, "card.register", card)
+            db.execute("DELETE FROM enrollment WHERE id=?", (ident,))
+            self.audit(db, "enrollment.approve" if approve else "enrollment.reject", ident)
