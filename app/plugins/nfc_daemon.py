@@ -6,7 +6,9 @@ import secrets
 from pathlib import Path
 from app.plugins.readers import pcsc_uid
 
-VERSION = "1.5.0-dev"
+from app.plugins.central_nfc import check_card
+
+VERSION = "1.7.0-dev"
 CONFIG = Path("/var/lib/smartterminal-admin/nfc-reader.json")
 STATUS = Path("/run/smartterminal-nfc/status.json")
 
@@ -40,6 +42,7 @@ def monitor():
         present = False
         state = scard.SCARD_STATE_UNAWARE
         details = {}
+        next_lookup = 0
         while True:
             rc, events = scard.SCardGetStatusChange(ctx, 1000, [(reader, state)])
             if rc == scard.SCARD_S_SUCCESS:
@@ -58,6 +61,7 @@ def monitor():
                                    "atr_available": bool(atr),
                                    "event_id": secrets.token_hex(16),
                                    "uid": uid}
+                        next_lookup = 0
                     present = True
                 elif state & scard.SCARD_STATE_EMPTY:
                     present = False
@@ -65,6 +69,10 @@ def monitor():
             elif rc != scard.SCARD_E_TIMEOUT:
                 publish(state="unavailable")
                 return
+            if present and time.monotonic() >= next_lookup:
+                publish(state="card_present", reader=reader, **{**details, "central_status": "checking"})
+                details["central_status"] = check_card(details.get("uid", ""))
+                next_lookup = time.monotonic() + 5
             publish(state="card_present" if present else "waiting", reader=reader, **details)
     finally:
         scard.SCardReleaseContext(ctx)
