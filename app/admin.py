@@ -294,6 +294,15 @@ def nfc_status_fields():
                            "UID-Länge": str(data.get("uid_length") or "Unbekannt"),
                            "Zufällige UID": "Vermutlich" if data.get("possibly_random") else "Nicht festgestellt",
                            "ATR verfügbar": "Ja" if data.get("atr_available") else "Nein"})
+            fields["Zentrale Kartenprüfung"] = {
+                "checking": "Prüfung läuft",
+                "recognized": "Karte zentral bekannt",
+                "not_recognized": "Unbekannt oder gesperrt",
+                "unsupported": "Nicht unterstützte Kartenkennung",
+                "not_configured": "Zentrale nicht konfiguriert",
+                "terminal_denied": "Terminal nicht berechtigt",
+                "unavailable": "Zentrale nicht erreichbar"
+            }.get(data.get("central_status"), "Noch nicht geprüft")
         return fields
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"Dienststatus": "Keine lesbare Statusdatei – Dienst prüfen"}
