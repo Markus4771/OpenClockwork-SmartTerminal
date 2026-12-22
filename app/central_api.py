@@ -20,6 +20,9 @@ class TerminalInput(BaseModel):
 class EnabledInput(BaseModel):
     enabled: bool
 
+class AssignmentInput(BaseModel):
+    personal_no: str | None = Field(default=None, max_length=64)
+
 class LookupInput(BaseModel):
     uid: str = Field(max_length=64)
 
@@ -52,7 +55,7 @@ def create_app(registry, admin_token):
     def cards():
         with registry.transaction() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id,name,enabled,substr(uid,-4) AS uid_suffix FROM central_cards ORDER BY id")]
+                "SELECT c.id,c.name,c.enabled,substr(c.uid,-4) AS uid_suffix,a.personal_no FROM central_cards c LEFT JOIN card_assignments a ON a.card_id=c.id ORDER BY c.id")]
 
     @app.get("/api/admin/terminals", dependencies=[Depends(admin)])
     def terminals():
@@ -136,6 +139,23 @@ def create_app(registry, admin_token):
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         return {"ok": True}
+
+    @app.put("/api/admin/cards/{ident}/assignment", dependencies=[Depends(admin)])
+    def assignment(ident: int, body: AssignmentInput):
+        try:
+            registry.assign_card(ident, body.personal_no)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/terminal/identify-card")
+    def identify_card(body: LookupInput, value: str = Depends(token)):
+        try:
+            return registry.identify_card(value, body.uid)
+        except PermissionError:
+            raise HTTPException(403, "Forbidden")
+        except ValueError:
+            raise HTTPException(400, "Invalid UID")
 
     from app.central_ui import install_ui
     install_ui(app)
