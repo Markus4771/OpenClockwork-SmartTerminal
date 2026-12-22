@@ -641,7 +641,7 @@ _enrollment_commit_lock = Lock()
 _enrollment_lock = Lock()
 _enrollment_progress = "Bereit"
 
-def enroll_card(name):
+def enroll_card(name, central=False):
     global _enrollment_progress
     import time
     from app.plugins.cards import register
@@ -680,6 +680,8 @@ def enroll_card(name):
                     with _enrollment_commit_lock:
                         if _enrollment_cancel.is_set():
                             raise ValueError("Registrierung abgebrochen")
+                        if central:
+                            return propose_central_card(first, uid, name)
                         return register(first, uid, name)
             time.sleep(0.2)
         raise ValueError("Zeitlimit: Karte zweimal auflegen und dazwischen entfernen")
@@ -803,7 +805,7 @@ def central_page():
         fields["Server"] = str(data["url"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return table(fields) + '<p>Die Zugangsdaten werden lokal in /etc/smartterminal/central.json eingerichtet. PIN-Buchungen bleiben unabhängig.</p><form method="post" action="/central/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Verbindung testen</button></form>'
+    return table(fields) + '<p><a href="/central/enrollment">Zentrale Karte registrieren</a></p><p>Die Zugangsdaten werden lokal in /etc/smartterminal/central.json eingerichtet. PIN-Buchungen bleiben unabhängig.</p><form method="post" action="/central/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Verbindung testen</button></form>'
 
 @app.post("/central/test", response_class=HTMLResponse)
 async def central_test(request: Request, _=Depends(authenticate)):
@@ -833,3 +835,41 @@ async def central_test(request: Request, _=Depends(authenticate)):
     from starlette.concurrency import run_in_threadpool
     fields = await run_in_threadpool(probe)
     return page("central", table(fields)+'<p><a href="/central">Zurück</a></p>')
+
+def propose_central_card(first, second, name):
+    import json
+    from app.central_client import CentralClient
+    from app.plugins.cards import verified_uid
+    verified_uid(first, second)
+    try:
+        data = json.loads(CENTRAL_CONFIG.read_text())
+        with CentralClient(data["url"], data["token"], data.get("ca_file")) as client:
+            return client.propose(first, second, name)
+    except Exception as exc:
+        raise ValueError("Zentrale Anfrage fehlgeschlagen – Verbindung und offene Anfragen prüfen.") from exc
+
+@app.get("/central/enrollment", response_class=HTMLResponse)
+def central_enrollment(_=Depends(authenticate)):
+    return page("central", '<h2>Zentrale Kartenregistrierung</h2><p>Karte zweimal auflegen. Anschließend muss ein Administrator die Anfrage zentral freigeben.</p><form id="card-enrollment" method="post" action="/central/enrollment"><input type="hidden" name="csrf" value="'+CSRF+'"><input name="name" maxlength="120" required placeholder="Kartenname"><button>Registrierung starten</button></form><button id="enrollment-cancel" type="button" disabled>Registrierung abbrechen</button><p id="enrollment-progress" role="status"></p><script src="/plugins/cards/live.js" defer></script>')
+
+@app.post("/central/enrollment", response_class=HTMLResponse)
+async def central_enrollment_submit(request: Request, _=Depends(authenticate)):
+    from starlette.concurrency import run_in_threadpool
+    if request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:
+            raise HTTPException(413)
+    try:
+        form = parse_qs(raw.decode("utf-8"), max_num_fields=2)
+        if not secrets.compare_digest(form.get("csrf",[""])[0].encode(), CSRF.encode()):
+            raise HTTPException(403)
+        name = form.get("name",[""])[0].strip()
+        if not 1 <= len(name) <= 120:
+            raise ValueError("Ungültiger Kartenname")
+        ident = await run_in_threadpool(enroll_card, name, True)
+        return page("central", "<p>Anfrage "+str(ident)+" übermittelt. Zentrale Freigabe erforderlich.</p>")
+    except (ValueError, UnicodeError) as exc:
+        return page("central", "<p>"+html.escape(str(exc))+"</p>")
