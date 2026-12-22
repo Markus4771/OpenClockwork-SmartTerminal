@@ -41,3 +41,12 @@ class CentralClient:
         if not isinstance(data, dict) or type(data.get("recognized")) is not bool:
             raise ValueError("Invalid lookup response")
         return data["recognized"]
+
+    def propose(self, first, second, name):
+        response = self.client.post("/api/terminal/enrollment",
+                                    json={"first": first, "second": second, "name": name})
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or type(data.get("id")) is not int:
+            raise ValueError("Invalid enrollment response")
+        return data["id"]
