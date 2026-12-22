@@ -78,3 +78,27 @@ def book(data: Book):
             return backend.book(data.grant,data.action)
     except Exception:
         raise HTTPException(409,"Booking not confirmed; check server before retrying") from None
+
+@app.get("/nfc/selection")
+def nfc_selection(seen: str = ""):
+    import json
+    import time
+    from app.plugins.central_nfc import identify_card
+    def read():
+        try:
+            data = json.loads(Path("/run/smartterminal-nfc/status.json").read_text())
+            if data.get("state") == "card_present" and 0 <= time.time()-data["updated"] <= 3:
+                return data
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        return {}
+    if demo:
+        return {}
+    data = read()
+    event = data.get("event_id")
+    if not event or event == seen:
+        return {}
+    result = identify_card(data.get("uid", ""))
+    if read().get("event_id") != event:
+        return {}
+    return {"event": event, "personal_no": result["personal_no"]}
