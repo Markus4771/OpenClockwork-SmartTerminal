@@ -1,10 +1,10 @@
-<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartTerminal</title><style>body{font:22px system-ui;background:#172536;color:white;text-align:center;margin:2rem}input,button{font:inherit;padding:1rem;margin:.5rem;border-radius:.5rem;max-width:90%}button{background:#e5edf5;color:#172536}#actions{display:flex;flex-wrap:wrap;justify-content:center}#status{min-height:3em}label{display:block}</style><h1>OpenClockwork SmartTerminal</h1><p>__MODE__</p><p id="clock"></p><form id="login"><label>Personalnummer <input id="number" required maxlength="100" autocomplete="off"></label><label>PIN <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{8}" required maxlength="8" autocomplete="off"></label><button>Anmelden</button></form><div id="actions"></div><p id="status" role="status"></p><script>
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartTerminal</title><style>body{font:22px system-ui;background:#172536;color:white;text-align:center;margin:2rem}input,button{font:inherit;padding:1rem;margin:.5rem;border-radius:.5rem;max-width:90%}button{background:#e5edf5;color:#172536}#actions{display:flex;flex-wrap:wrap;justify-content:center}#status{min-height:3em}label{display:block}body{margin:0.6rem;font-size:clamp(16px,3vw,22px)}h1{font-size:1.25em;margin:.4rem}p{margin:.35rem}#login input{padding:.35rem;margin:.25rem;width:12em}#keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-width:420px;margin:.4rem auto}#keypad button{margin:0;max-width:none;padding:.35rem;min-height:44px;touch-action:manipulation}#status{min-height:1.5em}#login button[type=submit]{padding:.45rem}#clear-login{padding:.45rem}input:focus{outline:3px solid #79c7ff}</style><h1>OpenClockwork SmartTerminal</h1><p>__MODE__</p><p id="clock"></p><form id="login"><label>Personalnummer <input id="number" required maxlength="100" autocomplete="off"></label><label>PIN <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{8}" required maxlength="8" autocomplete="off"></label><div id="keypad" aria-label="Ziffernblock"></div><button type="submit">Anmelden</button><button type="button" id="clear-login">Abbrechen</button></form><div id="actions"></div><p id="status" role="status"></p><script>
 const login=document.querySelector('#login'),actions=document.querySelector('#actions'),status=document.querySelector('#status'),pin=document.querySelector('#pin'),number=document.querySelector('#number');
-let grant=null,timer=null,selectionTimer=null,seen="",busy=false;
-function reset(){clearTimeout(selectionTimer);clearTimeout(timer);grant=null;actions.replaceChildren();login.hidden=false;pin.value='';number.value='';}
+let grant=null,timer=null,selectionTimer=null,seen="",busy=false,activeInput=number;
+function reset(){clearTimeout(selectionTimer);clearTimeout(timer);grant=null;actions.replaceChildren();login.hidden=false;pin.value='';number.value='';activeInput=number;}
 async function post(path,data){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw Error('Request failed');return r.json();}
 const labels={'clock-in':'Kommen','clock-out':'Gehen','pause-start':'Pause beginnen','pause-end':'Pause beenden'};
-login.onsubmit=async e=>{e.preventDefault();busy=true;clearTimeout(selectionTimer);login.querySelector('button').disabled=true;try{const r=await post('/identify',{personal_no:number.value,pin:pin.value});pin.value='';grant=r.grant;login.hidden=true;status.textContent=r.displayName;for(const a of [r.action,r.pauseAction].filter(Boolean)){const b=document.createElement('button');b.textContent=labels[a];b.onclick=async()=>{const g=grant;clearTimeout(timer);actions.querySelectorAll('button').forEach(x=>x.disabled=true);try{const result=await post('/book',{grant:g,action:a});status.textContent=result.code==='TERMINAL_BOOKED'?'Buchung bestätigt: '+labels[a]:'Buchung nicht bestätigt';}catch{status.textContent='Buchung nicht bestätigt. Bitte Serverstatus prüfen.';}finally{reset();}};actions.append(b);}const cancel=document.createElement('button');cancel.textContent='Abbrechen';cancel.onclick=()=>{reset();status.textContent='';};actions.append(cancel);timer=setTimeout(()=>{reset();status.textContent='Anmeldung abgelaufen';},Math.max(0,Math.min(30000,r.expiresAt?Date.parse(r.expiresAt)-Date.now():30000)));}catch{status.textContent='Anmeldung fehlgeschlagen';pin.value='';}finally{busy=false;login.querySelector('button').disabled=false;}};
+login.onsubmit=async e=>{e.preventDefault();busy=true;clearTimeout(selectionTimer);login.querySelector('button[type=submit]').disabled=true;try{const r=await post('/identify',{personal_no:number.value,pin:pin.value});pin.value='';grant=r.grant;login.hidden=true;status.textContent=r.displayName;for(const a of [r.action,r.pauseAction].filter(Boolean)){const b=document.createElement('button');b.textContent=labels[a];b.onclick=async()=>{const g=grant;clearTimeout(timer);actions.querySelectorAll('button').forEach(x=>x.disabled=true);try{const result=await post('/book',{grant:g,action:a});status.textContent=result.code==='TERMINAL_BOOKED'?'Buchung bestätigt: '+labels[a]:'Buchung nicht bestätigt';}catch{status.textContent='Buchung nicht bestätigt. Bitte Serverstatus prüfen.';}finally{reset();}};actions.append(b);}const cancel=document.createElement('button');cancel.textContent='Abbrechen';cancel.onclick=()=>{reset();status.textContent='';};actions.append(cancel);timer=setTimeout(()=>{reset();status.textContent='Anmeldung abgelaufen';},Math.max(0,Math.min(30000,r.expiresAt?Date.parse(r.expiresAt)-Date.now():30000)));}catch{status.textContent='Anmeldung fehlgeschlagen';pin.value='';}finally{busy=false;login.querySelector('button').disabled=false;}};
 setInterval(()=>document.querySelector('#clock').textContent=new Date().toLocaleString('de-DE'),1000);
 
 async function pollNfc(){
@@ -17,7 +17,7 @@ async function pollNfc(){
      seen=data.event;
      if(!busy && !login.hidden && !number.value && !pin.value){
       if(data.personal_no){
-       number.value=data.personal_no;pin.focus();
+       number.value=data.personal_no;activeInput=pin;pin.focus();
        status.textContent='Karte erkannt – bitte PIN eingeben';
        clearTimeout(selectionTimer);
        selectionTimer=setTimeout(()=>{if(!busy&&!login.hidden){reset();status.textContent='Anmeldung abgelaufen';}},30000);
@@ -28,5 +28,22 @@ async function pollNfc(){
   }
  }catch(_){}finally{setTimeout(pollNfc,1000);}
 }
+for(const field of [number,pin]){
+ field.addEventListener('focus',()=>{activeInput=field;});
+ field.addEventListener('click',()=>{activeInput=field;});
+}
+for(const key of ['1','2','3','4','5','6','7','8','9','⌫','0','OK']){
+ const b=document.createElement('button');b.type='button';b.textContent=key;
+ b.addEventListener('click',()=>{
+  if(busy||login.hidden)return;
+  if(key==='OK'){
+   if(activeInput===number){activeInput=pin;pin.focus();}
+   else login.requestSubmit();
+  }else if(key==='⌫'){activeInput.value=activeInput.value.slice(0,-1);}
+  else if(activeInput.value.length<activeInput.maxLength){activeInput.value+=key;}
+ });
+ document.querySelector('#keypad').append(b);
+}
+document.querySelector('#clear-login').onclick=()=>{if(!busy){reset();status.textContent='';}};
 pollNfc();
 </script></html>
