@@ -5,7 +5,7 @@ HTML = """<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SmartTerminal-Zentrale</title><link rel="stylesheet" href="/admin/style.css">
 <script src="/admin/ui.js" defer></script></head><body>
-<header><h1>SmartTerminal-Zentrale</h1><p>Version 1.6.0-dev</p></header>
+<header><h1>SmartTerminal-Zentrale</h1><p>Version 1.7.1-dev</p></header>
 <main><form id="login"><label>Administrator-Zugangsschlüssel <input id="token" type="password" required autocomplete="off"></label> <button>Anmelden</button></form>
 <p id="status" role="status"></p><section id="dashboard" hidden>
 <button id="logout">Abmelden</button> <button id="refresh">Aktualisieren</button>
@@ -13,7 +13,7 @@ HTML = """<!doctype html><html lang="de"><head><meta charset="utf-8">
 <h2>Terminalverwaltung</h2><form id="terminal"><input name="name" required maxlength="120" placeholder="Terminalname"><button>Terminal registrieren</button></form>
 <p id="newtoken"></p><div id="terminals"></div>
 <h2>NFC-Kartenverwaltung</h2><form id="card"><input name="name" required maxlength="120" placeholder="Kartenname"><input name="first" required maxlength="64" placeholder="Erste UID"><input name="second" required maxlength="64" placeholder="Zweite UID"><button>Karte registrieren</button></form><div id="cards"></div>
-<h2>Ereignisprotokoll</h2><div id="audit"></div>
+<h2>Offene Kartenregistrierungen</h2><div id="enrollment"></div><h2>Ereignisprotokoll</h2><div id="audit"></div>
 </section></main></body></html>"""
 
 CSS = """body{font:16px system-ui,sans-serif;margin:0;background:#f4f6f8;color:#182435}header{background:#20354b;color:white;padding:20px}main{max-width:1000px;margin:auto;padding:20px}h2{border-bottom:1px solid #ccd3da;padding-bottom:8px}input,button{font:inherit;padding:9px;margin:4px;border:1px solid #aab5bf;border-radius:5px}button{cursor:pointer;background:#e6edf4}table{width:100%;border-collapse:collapse;background:white}td,th{text-align:left;padding:10px;border-bottom:1px solid #ddd}#newtoken{overflow-wrap:anywhere}"""
@@ -38,15 +38,25 @@ function table(id, rows, columns, actions) {
  el(id).replaceChildren(t);
 }
 async function refresh(){
- const [cards,terminals,audit]=await Promise.all([api('cards'),api('terminals'),api('audit')]);
+ const [cards,terminals,audit,pending]=await Promise.all([api('cards'),api('terminals'),api('audit'),api('enrollment')]);
  el('counts').textContent=cards.length+' Karten / '+terminals.length+' Terminals';
  table('cards',cards,['id','name','uid_suffix','enabled'],true);
  table('terminals',terminals,['id','name','enabled'],true);
+ table('enrollment',pending,['id','name','uid_suffix','terminal','created_at'],false);
+ const rows=el('enrollment').querySelectorAll('tr');
+ pending.forEach((row,i)=>{
+  const cell=rows[i+1].insertCell();
+  for(const [decision,label] of [['approve','Freigeben'],['reject','Ablehnen']]){
+   const b=document.createElement('button');b.textContent=label;
+   b.onclick=()=>{if(confirm(label+' – '+row.name+'?'))run(async()=>{await api('enrollment/'+row.id+'/'+decision,'POST');await refresh();});};
+   cell.append(b);
+  }
+ });
  table('audit',audit,['created_at','action','target'],false);
 }
 async function run(fn){try{await fn();el('status').textContent='Bereit';}catch(e){el('status').textContent=e.message;}}
 el('login').onsubmit=e=>{e.preventDefault();run(async()=>{token=el('token').value;el('token').value='';try{await refresh();}catch(e){token='';throw e;}el('dashboard').hidden=false;el('login').hidden=true;});};
-el('logout').onclick=()=>{token='';el('dashboard').hidden=true;el('login').hidden=false;for(const id of ['cards','terminals','audit','newtoken','counts'])el(id).replaceChildren();};
+el('logout').onclick=()=>{token='';el('dashboard').hidden=true;el('login').hidden=false;for(const id of ['cards','terminals','audit','enrollment','newtoken','counts'])el(id).replaceChildren();};
 el('refresh').onclick=()=>run(refresh);
 el('terminal').onsubmit=e=>{e.preventDefault();run(async()=>{const result=await api('terminals','POST',Object.fromEntries(new FormData(e.target)));el('newtoken').textContent='Einmaliger Zugangsschlüssel: '+result.token;e.target.reset();await refresh();});};
 el('card').onsubmit=e=>{e.preventDefault();run(async()=>{await api('cards','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();});};
