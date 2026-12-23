@@ -105,6 +105,21 @@ def tls_panel(warnings_only=False):
 def dashboard(_=Depends(authenticate)):
     return page("", tls_panel(warnings_only=True)+table(status())+'<p><a href="/">Status aktualisieren</a></p>')
 
+@app.get("/security/certificate.crt")
+def download_certificate(_=Depends(authenticate)):
+    from fastapi.responses import Response
+    try:
+        pem = Path("/etc/smartterminal/central-local.crt").read_bytes()
+        import ssl
+        if len(pem) > 16384 or pem.count(b"-----BEGIN CERTIFICATE-----") != 1 or b"PRIVATE KEY" in pem:
+            raise ValueError("Invalid public certificate")
+        ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))
+    except (OSError, ValueError):
+        raise HTTPException(503, "Öffentliches Zertifikat nicht verfügbar")
+    return Response(pem, media_type="application/x-pem-file", headers={
+        "Content-Disposition": 'attachment; filename="smartterminal-local.crt"'
+    })
+
 @app.get("/{section}", response_class=HTMLResponse)
 def section_page(section: str, _=Depends(authenticate)):
     if section == "rfid":
@@ -120,7 +135,7 @@ def section_page(section: str, _=Depends(authenticate)):
     elif section == "plugins":
         body = plugin_settings_page()
     elif section == "security":
-        body = tls_panel()
+        body = tls_panel() + '<p><a href="/security/certificate.crt" download>Öffentliches Zertifikat herunterladen</a></p><p>Vor der Installation den SHA-256-Fingerabdruck über einen vertrauenswürdigen Weg vergleichen.</p>'
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
