@@ -34,11 +34,18 @@ allowed_hosts = {"127.0.0.1:8765", "localhost:8765"}
 if os.getenv("SMARTTERMINAL_LAN_HTTP") == "1":
     allowed_hosts.add(os.environ["SMARTTERMINAL_LAN_HOST"] + ":8765")
 
+https_host = os.getenv("SMARTTERMINAL_HTTPS_HOST", "")
+https_authority = https_host + ":8445" if https_host else None
+if https_authority:
+    allowed_hosts.add(https_authority)
+
 @app.middleware("http")
 async def local_only(request: Request, call_next):
     if request.headers.get("host") not in allowed_hosts:
         return JSONResponse({"detail":"Invalid host"},status_code=403)
-    if request.method=="POST" and request.headers.get("origin") not in {"http://" + request.headers.get("host", "")}:
+    host = request.headers.get("host", "")
+    expected_origin = ("https://" if host == https_authority else "http://") + host
+    if request.method == "POST" and request.headers.get("origin") != expected_origin:
         return JSONResponse({"detail":"Invalid origin"},status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"]="no-store"
