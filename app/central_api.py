@@ -88,6 +88,14 @@ def create_app(registry, admin_token):
             raise HTTPException(404,str(exc)) from exc
         return {"enabled":body.enabled}
 
+    @app.put("/api/admin/terminals/{ident}/name", dependencies=[Depends(admin)])
+    def rename(ident: int, body: TerminalInput):
+        try:
+            registry.rename_terminal(ident, body.name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"ok": True}
+
     @app.post("/api/admin/terminals/{ident}/rotate", dependencies=[Depends(admin)])
     def rotate(ident: int):
         try:
