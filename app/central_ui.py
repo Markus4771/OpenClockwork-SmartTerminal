@@ -5,7 +5,7 @@ HTML = """<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SmartTerminal-Zentrale</title><link rel="stylesheet" href="/admin/style.css">
 <script src="/admin/ui.js" defer></script></head><body>
-<header><h1>SmartTerminal-Zentrale</h1><p>Version 1.8.0-dev</p></header>
+<header><h1>SmartTerminal-Zentrale</h1><p>Version 1.9.0-dev</p></header>
 <main><form id="login"><label>Administrator-Zugangsschlüssel <input id="token" type="password" required autocomplete="off"></label> <button>Anmelden</button></form>
 <p id="status" role="status"></p><section id="dashboard" hidden>
 <button id="logout">Abmelden</button> <button id="refresh">Aktualisieren</button>
@@ -28,7 +28,7 @@ async function api(path, method='GET', body) {
 }
 function table(id, rows, columns, actions) {
  const t=document.createElement('table'), head=t.insertRow();
- for(const key of columns){const th=document.createElement('th');th.textContent=key;head.append(th);}
+ for(const key of columns){const th=document.createElement('th');th.textContent=({id:'ID',name:'Name',enabled:'Freigabe',connection:'Verbindung',last_seen:'Letzter Kontakt (UTC)',uid_suffix:'UID-Endung',personal_no:'Personalnummer',terminal:'Terminal',created_at:'Zeitpunkt (UTC)',action:'Ereignis',target:'Ziel-ID'})[key]||key;head.append(th);}
  if(actions){const th=document.createElement('th');th.textContent='Aktion';head.append(th);}
  for(const row of rows){
   const tr=t.insertRow();
@@ -47,7 +47,7 @@ async function refresh(){
   b.onclick=()=>{const value=prompt('OpenClockwork-Personalnummer (leer = Zuordnung entfernen)',row.personal_no??'');if(value===null)return;run(async()=>{await api('cards/'+row.id+'/assignment','PUT',{personal_no:value.trim()||null});await refresh();});};
   cardRows[i+1].lastElementChild.append(b);
  });
- table('terminals',terminals,['id','name','enabled'],true);
+ table('terminals',terminals,['id','name','enabled','connection','last_seen'],true);
  const terminalRows=el('terminals').querySelectorAll('tr');
  terminals.forEach((row,i)=>{
   const cell=terminalRows[i+1].lastElementChild;
