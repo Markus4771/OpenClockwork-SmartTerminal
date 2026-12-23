@@ -88,6 +88,14 @@ def create_app(registry, admin_token):
             raise HTTPException(404,str(exc)) from exc
         return {"enabled":body.enabled}
 
+    @app.delete("/api/admin/terminals/{ident}", dependencies=[Depends(admin)])
+    def delete_terminal(ident: int):
+        try:
+            registry.delete_terminal(ident)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
     @app.put("/api/admin/terminals/{ident}/name", dependencies=[Depends(admin)])
     def rename(ident: int, body: TerminalInput):
         try:
