@@ -105,6 +105,28 @@ def tls_panel(warnings_only=False):
 def dashboard(_=Depends(authenticate)):
     return page("", tls_panel(warnings_only=True)+table(status())+'<p><a href="/">Status aktualisieren</a></p>')
 
+def tls_renew_form():
+    return ('<h2>Zertifikat erneuern</h2><p>Nur über HTTPS. Nach der Erneuerung muss das neue Zertifikat auf den Clients erneut als vertrauenswürdig installiert werden.</p>'
+            '<form method="post" action="/security/renew"><input type="hidden" name="csrf" value="'+CSRF+'">'
+            '<label>Gültigkeit<select name="days"><option>90</option><option>180</option><option selected>365</option><option>730</option></select></label>'
+            '<label><input type="checkbox" name="confirm" value="yes" required style="width:auto"> Zertifikat und Schlüssel ersetzen</label><button>Erneuerung starten</button></form>')
+
+@app.post("/security/renew", response_class=HTMLResponse)
+async def renew_certificate(request: Request, _=Depends(authenticate)):
+    if not https_authority or request.headers.get("host") != https_authority or request.url.scheme != "https":
+        raise HTTPException(403, "HTTPS erforderlich")
+    form = parse_qs((await request.body()).decode("utf-8"))
+    if not secrets.compare_digest(form.get("csrf", [""])[0].encode(), CSRF.encode()) or form.get("confirm") != ["yes"]:
+        raise HTTPException(403, "Bestätigung erforderlich")
+    days = form.get("days", [])
+    if days not in [["90"], ["180"], ["365"], ["730"]]:
+        raise HTTPException(400, "Ungültige Gültigkeitsdauer")
+    import subprocess
+    result = await asyncio.to_thread(subprocess.run, ["/usr/bin/systemctl", "--no-ask-password", "--no-block", "start", "smartterminal-tls-renew@" + days[0] + ".service"], capture_output=True, timeout=10)
+    if result.returncode:
+        raise HTTPException(503, "Erneuerungsdienst konnte nicht gestartet werden")
+    return page("security", '<h2>Erneuerung angefordert</h2><p>Der Systemdienst arbeitet im Hintergrund. Dies ist noch keine Erfolgsmeldung. Nach Abschluss Zertifikatsstatus und Dienstprotokoll prüfen.</p><p><a href="/security">Zertifikatsstatus prüfen</a></p>')
+
 @app.get("/security/certificate.crt")
 def download_certificate(_=Depends(authenticate)):
     from fastapi.responses import Response
@@ -135,7 +157,7 @@ def section_page(section: str, _=Depends(authenticate)):
     elif section == "plugins":
         body = plugin_settings_page()
     elif section == "security":
-        body = tls_panel() + '<p><a href="/security/certificate.crt" download>Öffentliches Zertifikat herunterladen</a></p><p>Vor der Installation den SHA-256-Fingerabdruck über einen vertrauenswürdigen Weg vergleichen.</p>'
+        body = tls_renew_form() + tls_panel() + '<p><a href="/security/certificate.crt" download>Öffentliches Zertifikat herunterladen</a></p><p>Vor der Installation den SHA-256-Fingerabdruck über einen vertrauenswürdigen Weg vergleichen.</p>'
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
