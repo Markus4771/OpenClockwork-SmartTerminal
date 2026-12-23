@@ -85,9 +85,18 @@ def status():
             client.close()
     return fields
 
+def tls_panel(warnings_only=False):
+    from app.tls_status import certificate_status
+    level, fields = certificate_status()
+    if warnings_only and level == "ok":
+        return ""
+    if warnings_only:
+        return '<p role="alert"><strong>TLS: '+html.escape(fields["Status"])+'</strong> – <a href="/security">Zertifikat prüfen</a></p>'
+    return '<h2>Lokales TLS-Zertifikat</h2>'+table(fields)+'<p>Geprüft wird das tatsächlich ausgelieferte Zertifikat. Dies ist eine Ablaufkontrolle, keine Vertrauensprüfung. Die Erneuerung über die Oberfläche folgt separat.</p>'
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard(_=Depends(authenticate)):
-    return page("", table(status())+'<p><a href="/">Status aktualisieren</a></p>')
+    return page("", tls_panel(warnings_only=True)+table(status())+'<p><a href="/">Status aktualisieren</a></p>')
 
 @app.get("/{section}", response_class=HTMLResponse)
 def section_page(section: str, _=Depends(authenticate)):
@@ -103,6 +112,8 @@ def section_page(section: str, _=Depends(authenticate)):
         body = central_page()
     elif section == "plugins":
         body = plugin_settings_page()
+    elif section == "security":
+        body = tls_panel()
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
