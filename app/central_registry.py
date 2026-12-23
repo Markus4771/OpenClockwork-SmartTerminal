@@ -105,6 +105,16 @@ class Registry:
                 raise PermissionError("Invalid terminal")
             return dict(row)
 
+    def rename_terminal(self, ident, name):
+        name = self.name(name)
+        with self.transaction() as db:
+            try:
+                if db.execute("UPDATE terminals SET name=? WHERE id=?", (name, ident)).rowcount != 1:
+                    raise ValueError("Unknown terminal")
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("Duplicate terminal") from exc
+            self.audit(db, "terminal.rename", ident)
+
     def rotate_terminal(self, ident):
         token = secrets.token_urlsafe(32)
         with self.transaction() as db:
