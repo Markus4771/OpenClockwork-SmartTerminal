@@ -123,15 +123,37 @@ async def renew_certificate(request: Request, _=Depends(authenticate)):
         raise HTTPException(400, "Ungültige Gültigkeitsdauer")
     import subprocess
     import time
+    from app.tls_status import certificate_status
+    import json
+    before = json.dumps(certificate_status()[1], ensure_ascii=False)
+    def record(outcome, elapsed):
+        after = json.dumps(certificate_status()[1], ensure_ascii=False)
+        with sqlite3.connect(DB) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS tls_history (id INTEGER PRIMARY KEY, created_at TEXT DEFAULT CURRENT_TIMESTAMP, days INTEGER, result TEXT, duration REAL, before_status TEXT, after_status TEXT)")
+            db.execute("INSERT INTO tls_history(days,result,duration,before_status,after_status) VALUES(?,?,?,?,?)", (int(days[0]),outcome,elapsed,before,after))
     started = time.monotonic()
     try:
         result = await asyncio.to_thread(subprocess.run, ["/usr/bin/systemctl", "--no-ask-password", "start", "smartterminal-tls-renew@" + days[0] + ".service"], capture_output=True, timeout=190)
     except subprocess.TimeoutExpired:
+        await asyncio.to_thread(record, "Unbekannt", round(time.monotonic()-started,1))
         return page("security", '<h2>Ergebnis noch unbekannt</h2><p>Zeitlimit der Statusabfrage erreicht. Systemdienst prüfen, nicht erneut starten.</p><p><a href="/security">Zertifikatsstatus prüfen</a></p>')
     elapsed = round(time.monotonic() - started, 1)
+    await asyncio.to_thread(record, "Fehler" if result.returncode else "Erfolgreich", elapsed)
     if result.returncode:
         return page("security", '<h2>Erneuerung fehlgeschlagen</h2><p>Systemdienst meldet einen Fehler. Dienstprotokoll und Zertifikat prüfen.</p><p><a href="/security">Zurück</a></p>')
     return page("security", '<h2>Zertifikat erfolgreich erneuert</h2><p>Systemdienst erfolgreich beendet. Dauer: '+str(elapsed)+' Sekunden.</p>'+tls_panel()+'<p>Das neue Zertifikat muss auf den Clients erneut als vertrauenswürdig installiert werden.</p><p><a href="/security/certificate.crt" download>Neues Zertifikat herunterladen</a> | <a href="/security">Zurück</a></p>')
+
+@app.get("/security/history", response_class=HTMLResponse)
+def tls_history(_=Depends(authenticate)):
+    with sqlite3.connect(DB) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS tls_history (id INTEGER PRIMARY KEY, created_at TEXT DEFAULT CURRENT_TIMESTAMP, days INTEGER, result TEXT, duration REAL, before_status TEXT, after_status TEXT)")
+        rows = db.execute("SELECT created_at, days, result, duration, before_status, after_status FROM tls_history ORDER BY id DESC LIMIT 100").fetchall()
+    body = "<h2>Zertifikatshistorie</h2><p>Über diese Administration ausgeführte Erneuerungen, ab Einführung der Historie. Zeiten in UTC.</p>"
+    for date, days, result, duration, before, after in rows:
+        body += table({"Zeitpunkt":date,"Gültigkeit":str(days)+" Tage","Ergebnis":result,"Dauer":str(duration)+" s","Vorher":before,"Nachher":after})
+    if not rows:
+        body += "<p>Noch keine Einträge.</p>"
+    return page("security", body+'<p><a href="/security">Zurück</a></p>')
 
 @app.get("/security/certificate.crt")
 def download_certificate(_=Depends(authenticate)):
@@ -163,7 +185,7 @@ def section_page(section: str, _=Depends(authenticate)):
     elif section == "plugins":
         body = plugin_settings_page()
     elif section == "security":
-        body = tls_renew_form() + tls_panel() + '<p><a href="/security/certificate.crt" download>Öffentliches Zertifikat herunterladen</a></p><p>Vor der Installation den SHA-256-Fingerabdruck über einen vertrauenswürdigen Weg vergleichen.</p>'
+        body = tls_renew_form() + tls_panel() + '<p><a href="/security/history">Zertifikatshistorie</a></p>' + '<p><a href="/security/certificate.crt" download>Öffentliches Zertifikat herunterladen</a></p><p>Vor der Installation den SHA-256-Fingerabdruck über einen vertrauenswürdigen Weg vergleichen.</p>'
     elif section == "system":
         import platform, shutil
         disk = shutil.disk_usage("/")
