@@ -60,7 +60,7 @@ def create_app(registry, admin_token):
     @app.get("/api/admin/terminals", dependencies=[Depends(admin)])
     def terminals():
         with registry.transaction() as db:
-            return [dict(row) for row in db.execute("SELECT id,name,enabled FROM terminals ORDER BY id")]
+            return [dict(row) for row in db.execute("SELECT t.id,t.name,t.enabled,datetime(c.last_seen,'unixepoch') AS last_seen,CASE WHEN t.enabled=0 THEN 'Gesperrt' WHEN c.last_seen IS NULL THEN 'Noch kein Kontakt' WHEN unixepoch()-c.last_seen BETWEEN 0 AND 60 THEN 'Online' ELSE 'Offline' END AS connection FROM terminals t LEFT JOIN terminal_contacts c ON c.terminal_id=t.id ORDER BY t.id")]
 
     @app.post("/api/admin/cards", status_code=201, dependencies=[Depends(admin)])
     def register(body: CardInput):
