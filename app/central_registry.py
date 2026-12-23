@@ -109,6 +109,17 @@ class Registry:
             db.execute("INSERT INTO terminal_contacts(terminal_id,last_seen) VALUES (?,unixepoch()) ON CONFLICT(terminal_id) DO UPDATE SET last_seen=excluded.last_seen", (row["id"],))
             return dict(row)
 
+    def delete_terminal(self, ident):
+        with self.transaction() as db:
+            row = db.execute("SELECT enabled FROM terminals WHERE id=?", (ident,)).fetchone()
+            if row is None or row["enabled"]:
+                raise ValueError("Terminal muss vorhanden und gesperrt sein")
+            if db.execute("SELECT 1 FROM enrollment WHERE terminal_id=?", (ident,)).fetchone():
+                raise ValueError("Offene Kartenregistrierungen zuerst bearbeiten")
+            db.execute("DELETE FROM terminal_contacts WHERE terminal_id=?", (ident,))
+            db.execute("DELETE FROM terminals WHERE id=?", (ident,))
+            self.audit(db, "terminal.delete", ident)
+
     def rename_terminal(self, ident, name):
         name = self.name(name)
         with self.transaction() as db:
