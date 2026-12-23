@@ -122,10 +122,16 @@ async def renew_certificate(request: Request, _=Depends(authenticate)):
     if days not in [["90"], ["180"], ["365"], ["730"]]:
         raise HTTPException(400, "Ungültige Gültigkeitsdauer")
     import subprocess
-    result = await asyncio.to_thread(subprocess.run, ["/usr/bin/systemctl", "--no-ask-password", "--no-block", "start", "smartterminal-tls-renew@" + days[0] + ".service"], capture_output=True, timeout=10)
+    import time
+    started = time.monotonic()
+    try:
+        result = await asyncio.to_thread(subprocess.run, ["/usr/bin/systemctl", "--no-ask-password", "start", "smartterminal-tls-renew@" + days[0] + ".service"], capture_output=True, timeout=190)
+    except subprocess.TimeoutExpired:
+        return page("security", '<h2>Ergebnis noch unbekannt</h2><p>Zeitlimit der Statusabfrage erreicht. Systemdienst prüfen, nicht erneut starten.</p><p><a href="/security">Zertifikatsstatus prüfen</a></p>')
+    elapsed = round(time.monotonic() - started, 1)
     if result.returncode:
-        raise HTTPException(503, "Erneuerungsdienst konnte nicht gestartet werden")
-    return page("security", '<h2>Erneuerung angefordert</h2><p>Der Systemdienst arbeitet im Hintergrund. Dies ist noch keine Erfolgsmeldung. Nach Abschluss Zertifikatsstatus und Dienstprotokoll prüfen.</p><p><a href="/security">Zertifikatsstatus prüfen</a></p>')
+        return page("security", '<h2>Erneuerung fehlgeschlagen</h2><p>Systemdienst meldet einen Fehler. Dienstprotokoll und Zertifikat prüfen.</p><p><a href="/security">Zurück</a></p>')
+    return page("security", '<h2>Zertifikat erfolgreich erneuert</h2><p>Systemdienst erfolgreich beendet. Dauer: '+str(elapsed)+' Sekunden.</p>'+tls_panel()+'<p>Das neue Zertifikat muss auf den Clients erneut als vertrauenswürdig installiert werden.</p><p><a href="/security/certificate.crt" download>Neues Zertifikat herunterladen</a> | <a href="/security">Zurück</a></p>')
 
 @app.get("/security/certificate.crt")
 def download_certificate(_=Depends(authenticate)):
