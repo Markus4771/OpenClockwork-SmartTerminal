@@ -805,7 +805,25 @@ def central_page():
         fields["Server"] = str(data["url"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return table(fields) + '<p><a href="/central/enrollment">Zentrale Karte registrieren</a></p><p>Die Zugangsdaten werden lokal in /etc/smartterminal/central.json eingerichtet. PIN-Buchungen bleiben unabhängig.</p><form method="post" action="/central/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Verbindung testen</button></form>'
+    # Only link to a configured HTTPS origin. Never expose the terminal token.
+    admin_link = ""
+    try:
+        origin = urlsplit(fields.get("Server", ""))
+        if (origin.scheme == "https" and origin.hostname and not origin.username
+                and not origin.password and origin.path in ("", "/")
+                and not origin.query and not origin.fragment):
+            if origin.hostname in ("127.0.0.1", "localhost"):
+                host = os.getenv("SMARTTERMINAL_LAN_HOST", "")
+                if host and all(c in "0123456789." for c in host):
+                    origin = urlsplit("https://" + host + ":" + str(origin.port or 443))
+                else:
+                    origin = None
+            if origin:
+                href = html.escape(origin.geturl().rstrip("/") + "/admin", quote=True)
+                admin_link = '<p><a href="' + href + '" target="_blank" rel="noopener noreferrer">Karten- und Terminalverwaltung öffnen</a></p>'
+    except ValueError:
+        pass
+    return table(fields) + admin_link + '<p><a href="/central/enrollment">Zentrale Karte registrieren</a></p><p>Die Zugangsdaten werden lokal in /etc/smartterminal/central.json eingerichtet. PIN-Buchungen bleiben unabhängig.</p><form method="post" action="/central/test"><input type="hidden" name="csrf" value="'+CSRF+'"><button>Verbindung testen</button></form>'
 
 @app.post("/central/test", response_class=HTMLResponse)
 async def central_test(request: Request, _=Depends(authenticate)):
