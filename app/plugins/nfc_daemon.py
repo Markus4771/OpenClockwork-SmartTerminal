@@ -3,6 +3,7 @@ import json
 import os
 import time
 import secrets
+import threading
 from pathlib import Path
 from app.plugins.readers import pcsc_uid
 
@@ -77,7 +78,19 @@ def monitor():
     finally:
         scard.SCardReleaseContext(ctx)
 
+def heartbeat():
+    from app.central_client import CentralClient
+    while True:
+        try:
+            data = json.loads(Path("/etc/smartterminal/central.json").read_text())
+            with CentralClient(data["url"], data["token"], data.get("ca_file")) as client:
+                client.status()
+        except Exception:
+            pass
+        time.sleep(15)
+
 def main():
+    threading.Thread(target=heartbeat, daemon=True, name="central-heartbeat").start()
     while True:
         try:
             monitor()
