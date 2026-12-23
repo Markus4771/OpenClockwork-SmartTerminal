@@ -23,7 +23,7 @@ let token = '';
 const el = id => document.getElementById(id);
 async function api(path, method='GET', body) {
  const response = await fetch('/api/admin/'+path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
- if(!response.ok) throw Error('Anfrage fehlgeschlagen: '+response.status);
+ if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(typeof error.detail==='string'?error.detail:'Anfrage fehlgeschlagen: '+response.status);}
  return response.json();
 }
 function table(id, rows, columns, actions) {
@@ -56,6 +56,11 @@ async function refresh(){
   const rotate=document.createElement('button');rotate.textContent='Schlüssel erneuern';
   rotate.onclick=()=>{if(!confirm('Der bisherige Schlüssel wird sofort ungültig. Fortfahren?'))return;run(async()=>{const result=await api('terminals/'+row.id+'/rotate','POST');el('newtoken').textContent='Einmaliger Zugangsschlüssel für '+row.name+': '+result.token;await refresh();});};
   cell.append(rename,rotate);
+  if(!row.enabled){
+   const remove=document.createElement('button');remove.textContent='Löschen';
+   remove.onclick=()=>{if(confirm('Gesperrtes Terminal '+row.name+' endgültig löschen?'))run(async()=>{await api('terminals/'+row.id,'DELETE');await refresh();});};
+   cell.append(remove);
+  }
  });
  table('enrollment',pending,['id','name','uid_suffix','terminal','created_at'],false);
  const rows=el('enrollment').querySelectorAll('tr');
@@ -69,9 +74,11 @@ async function refresh(){
  });
  table('audit',audit,['created_at','action','target'],false);
 }
-async function run(fn){try{await fn();el('status').textContent='Bereit';}catch(e){el('status').textContent=e.message;}}
+let busy=false;
+async function run(fn){if(busy)return;busy=true;try{await fn();el('status').textContent='Bereit';}catch(e){el('status').textContent=e.message;}finally{busy=false;}}
+setInterval(()=>{if(token&&!busy&&!el('dashboard').hidden&&!document.hidden)run(refresh);},15000);
 el('login').onsubmit=e=>{e.preventDefault();run(async()=>{token=el('token').value;el('token').value='';try{await refresh();}catch(e){token='';throw e;}el('dashboard').hidden=false;el('login').hidden=true;});};
-el('logout').onclick=()=>{token='';el('dashboard').hidden=true;el('login').hidden=false;for(const id of ['cards','terminals','audit','enrollment','newtoken','counts'])el(id).replaceChildren();};
+el('logout').onclick=()=>{if(busy)return;token='';el('dashboard').hidden=true;el('login').hidden=false;for(const id of ['cards','terminals','audit','enrollment','newtoken','counts'])el(id).replaceChildren();};
 el('refresh').onclick=()=>run(refresh);
 el('terminal').onsubmit=e=>{e.preventDefault();run(async()=>{const result=await api('terminals','POST',Object.fromEntries(new FormData(e.target)));el('newtoken').textContent='Einmaliger Zugangsschlüssel: '+result.token;e.target.reset();await refresh();});};
 el('card').onsubmit=e=>{e.preventDefault();run(async()=>{await api('cards','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();});};
