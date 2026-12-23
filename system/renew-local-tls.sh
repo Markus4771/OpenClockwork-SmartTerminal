@@ -51,7 +51,9 @@ nginx -t
 systemctl reload nginx
 for attempt in {1..10}; do
     if runuser -u smartterminal -- curl --max-time 3 --cacert "$trust" -fsS https://127.0.0.1:8443/health >/dev/null &&
-       runuser -u smartterminal -- curl --max-time 3 --cacert "$trust" -fsS "https://$ip:8443/health" >/dev/null; then
+       runuser -u smartterminal -- curl --max-time 3 --cacert "$trust" -fsS "https://$ip:8443/health" >/dev/null &&
+       [[ $(runuser -u smartterminal -- curl --max-time 3 --cacert "$trust" -sS -o /dev/null -w "%{http_code}" "https://$ip:8444/") == 401 ]] &&
+       runuser -u smartterminal -- curl --max-time 3 --cacert "$trust" -fsS "https://$ip:8445/" >/dev/null; then
         logger -t smartterminal-tls "Local TLS renewed for $days days; backup $backup"
         echo "Zertifikat erneuert. Sicherung: $backup"
         exit 0
