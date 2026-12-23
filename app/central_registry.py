@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from app.plugins.cards import verified_uid
 
-VERSION = "1.8.0-dev"
+VERSION = "1.9.0-dev"
 
 
 class Registry:
@@ -25,6 +25,9 @@ class Registry:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS terminal_contacts (
+                terminal_id INTEGER PRIMARY KEY, last_seen INTEGER NOT NULL
             )""")
             db.execute("""CREATE TABLE IF NOT EXISTS enrollment (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, terminal_id INTEGER NOT NULL,
@@ -103,6 +106,7 @@ class Registry:
                              (self.digest(token),)).fetchone()
             if row is None:
                 raise PermissionError("Invalid terminal")
+            db.execute("INSERT INTO terminal_contacts(terminal_id,last_seen) VALUES (?,unixepoch()) ON CONFLICT(terminal_id) DO UPDATE SET last_seen=excluded.last_seen", (row["id"],))
             return dict(row)
 
     def rename_terminal(self, ident, name):
@@ -121,6 +125,7 @@ class Registry:
             if db.execute("UPDATE terminals SET token_hash=? WHERE id=?",
                           (self.digest(token), ident)).rowcount != 1:
                 raise ValueError("Unknown terminal")
+            db.execute("DELETE FROM terminal_contacts WHERE terminal_id=?", (ident,))
             self.audit(db, "terminal.rotate", ident)
         return token
 
