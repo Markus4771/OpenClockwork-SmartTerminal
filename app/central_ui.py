@@ -48,6 +48,15 @@ async function refresh(){
   cardRows[i+1].lastElementChild.append(b);
  });
  table('terminals',terminals,['id','name','enabled'],true);
+ const terminalRows=el('terminals').querySelectorAll('tr');
+ terminals.forEach((row,i)=>{
+  const cell=terminalRows[i+1].lastElementChild;
+  const rename=document.createElement('button');rename.textContent='Umbenennen';
+  rename.onclick=()=>{const name=prompt('Neuer Terminalname',row.name);if(name===null||!name.trim())return;run(async()=>{await api('terminals/'+row.id+'/name','PUT',{name:name.trim()});await refresh();});};
+  const rotate=document.createElement('button');rotate.textContent='Schlüssel erneuern';
+  rotate.onclick=()=>{if(!confirm('Der bisherige Schlüssel wird sofort ungültig. Fortfahren?'))return;run(async()=>{const result=await api('terminals/'+row.id+'/rotate','POST');el('newtoken').textContent='Einmaliger Zugangsschlüssel für '+row.name+': '+result.token;await refresh();});};
+  cell.append(rename,rotate);
+ });
  table('enrollment',pending,['id','name','uid_suffix','terminal','created_at'],false);
  const rows=el('enrollment').querySelectorAll('tr');
  pending.forEach((row,i)=>{
